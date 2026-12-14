@@ -5,13 +5,13 @@
   "default_profile": "smart_perf",
   "profiles": {
     "smart_perf": {
-      "label": "插电满血放开功耗+大核快响应 / 离电H-EARtH三阶最佳能效（推荐默认）",
-      "description": "插电：取消单核限频(4.8G/3.8G)、短突发优先P核(SHORTSCHED=2)、关前台LP-E遏制、常驻1颗P核(17%)+EPP 28%+全面放开功耗墙 PL1=75W / PL2=90W（配合 Geek 底座+smart_quiet 防拉风箱曲线）；离电：H-EARtH三阶能效(LP-E低功耗岛+E核<=2.5GHz+甜点P核<=3.3GHz+空闲0%停放+PL 18/28W)。",
+      "label": "插电模式1：峰值性能（瞬时4.8G满爆发 + 长载4.0G/3.2G最大多核甜点） / 离电H-EARtH三阶能效",
+      "description": "插电：短突发/单核完全不限频(直冲4.8G/3.8G)、SHORTSCHED=2优先P核、常驻1颗P核(17%)+EPP 25%+PL1=72W / PL2=90W；连续10秒多核高载(>=50W)自动切入 P<=4.0GHz / E<=3.2GHz 甜点频段避开高压热墙，最大化持续多核性能；负载回落秒解锁4.8G。离电：H-EARtH三阶能效(18/28W)。",
       "p_max_mhz_ac": 0,
       "e_max_mhz_ac": 0,
       "p_max_mhz_dc": 3300,
       "e_max_mhz_dc": 2500,
-      "epp_ac": 28,
+      "epp_ac": 25,
       "epp_dc": 75,
       "epp_p_dc": 65,
       "cp_min_cores_e_ac": 20,
@@ -23,19 +23,27 @@
       "short_sched_policy_ac": 2,
       "snappy_boost": true,
       "aggressive_ramp": false,
-      "pl1_w": 75,
+      "pl1_w": 72,
       "pl2_w": 90,
       "pl1_w_dc": 18,
-      "pl2_w_dc": 28
+      "pl2_w_dc": 28,
+      "sustained_cap": {
+        "enabled": true,
+        "enter_pkg_w": 50,
+        "exit_pkg_w": 36,
+        "enter_ticks": 2,
+        "p_mhz": 4000,
+        "e_mhz": 3200
+      }
     },
     "ac_aggressive_nolpe": {
-      "label": "插电常转微风不封顶 + 空闲P核休眠 + LP-E零负载",
-      "description": "插电：不限频(4.8G/3.8G)、短突发优先P核(SHORTSCHED=2)+长线程交Thread Director(SCHED=5)不没事乱拉P核、空闲P核0%休眠、EPP=30%+15ms平顺快响应、关闭LP-E遏制并硬件停放LP-E(CPMAXCORES=80%)实现LP-E零负载 + 放开功耗墙 PL1=75W / PL2=90W（配合 quiet_continuous 常转微风且最高5300 RPM不封顶曲线）；离电继续走 H-EARtH 三阶能效(18/28W)。",
+      "label": "插电模式2：均衡静音日用（LP-E不启动 + 常转低噪微风 + 短爆发不限 + 长载3.5G/2.8G + 45/58W）",
+      "description": "插电：短突发/单核完全不限频(直冲4.8G/3.8G)、SHORTSCHED=2短突发优先P核+SCHED=5常规交E核+空闲P核0%休眠+EPP=32%+LP-E零负载(CPMAXCORES=80%+0x0FFFFF)+PL1=45W / PL2=58W；连续10秒多核高载(>=36W)自动切入 P<=3.5GHz / E<=2.8GHz 静音高效甜点，多核仍强且低温安静；负载回落秒解锁4.8G。离电：H-EARtH三阶能效(18/28W)。",
       "p_max_mhz_ac": 0,
       "e_max_mhz_ac": 0,
       "p_max_mhz_dc": 3300,
       "e_max_mhz_dc": 2500,
-      "epp_ac": 30,
+      "epp_ac": 32,
       "epp_dc": 75,
       "epp_p_dc": 65,
       "cp_min_cores_e_ac": 15,
@@ -48,10 +56,18 @@
       "short_sched_policy_ac": 2,
       "snappy_boost": true,
       "aggressive_ramp": false,
-      "pl1_w": 75,
-      "pl2_w": 90,
+      "pl1_w": 45,
+      "pl2_w": 58,
       "pl1_w_dc": 18,
-      "pl2_w_dc": 28
+      "pl2_w_dc": 28,
+      "sustained_cap": {
+        "enabled": true,
+        "enter_pkg_w": 36,
+        "exit_pkg_w": 26,
+        "enter_ticks": 2,
+        "p_mhz": 3500,
+        "e_mhz": 2800
+      }
     },
     "performance_cool": {
       "label": "控温高能效（削掉末端高电压尖峰）",

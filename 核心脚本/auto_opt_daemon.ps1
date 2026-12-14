@@ -37,6 +37,7 @@ $script:FanScript  = Join-Path $script:RootDir '雷神风扇曲线控制_v2.ps1'
 $script:CpuScript  = Join-Path $script:RootDir '雷神CPU能效优化.ps1'
 $script:LpeConfig  = Join-Path $script:RootDir 'lpe_offload.json'
 $script:FanConfig  = Join-Path $script:RootDir 'fan_profiles.json'
+$script:CpuConfig  = Join-Path $script:RootDir 'cpu_profiles.json'
 
 $script:MaskLpe     = [IntPtr]0x300000   # CPU 20, 21 (2x LP-E on SoC Tile)
 $script:MaskEOnly   = [IntPtr]0x0003FC   # CPU 2..9   (8x Intel 4 E-cores on Compute Tile)
@@ -134,6 +135,24 @@ public static class AutoOptNative3 {
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr hObject);
 
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerWriteACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid,
+        ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, uint AcValueIndex);
+
+    [DllImport("powrprof.dll")]
+    static extern uint PowerSetActiveScheme(IntPtr UserRootPowerKey, ref Guid SchemeGuid);
+
+    static readonly Guid GUID_SUB_PROCESSOR = new Guid("54533251-82be-4824-96c1-47b60b740d00");
+    static readonly Guid GUID_PROCFREQMAX   = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
+    static readonly Guid GUID_PROCFREQMAX1  = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e101");
+    static readonly Guid GUID_PROCFREQMAX2  = new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e102");
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool EnumDisplaySettingsW(string deviceName, int modeNum, ref DEVMODEW devMode);
 
@@ -145,6 +164,42 @@ public static class AutoOptNative3 {
     public static extern int GetHwPhysicalAddressByOffset(ulong lowpart, ulong highpart, byte offset);
     [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte SetHwPhysicalAddressByOffset(byte value, ulong lowpart, ulong highpart, byte offset);
+
+    public static bool TryRead32(ulong baseAddr, byte off, out uint value) {
+        value = 0;
+        for (int i = 0; i < 4; i++) {
+            int b = GetHwPhysicalAddressByOffset(baseAddr, 0, (byte)(off + i));
+            if (b < 0) return false;
+            value |= ((uint)(b & 0xFF)) << (8 * i);
+        }
+        return true;
+    }
+
+    public static bool TryWrite16(ulong baseAddr, byte off, ushort value) {
+        if (SetHwPhysicalAddressByOffset((byte)(value & 0xFF), baseAddr, 0, off) == 0) return false;
+        if (SetHwPhysicalAddressByOffset((byte)((value >> 8) & 0xFF), baseAddr, 0, (byte)(off + 1)) == 0) return false;
+        return true;
+    }
+
+    // 毫秒级免子进程切换当前活跃电源方案的 AC 频率上限 (0 = 不限频)
+    public static bool SetAcFreqLimits(uint pMhz, uint eMhz) {
+        IntPtr pGuid = IntPtr.Zero;
+        if (PowerGetActiveScheme(IntPtr.Zero, out pGuid) != 0 || pGuid == IntPtr.Zero) return false;
+        try {
+            Guid scheme = (Guid)Marshal.PtrToStructure(pGuid, typeof(Guid));
+            Guid sub = GUID_SUB_PROCESSOR;
+            Guid gE  = GUID_PROCFREQMAX;
+            Guid gP1 = GUID_PROCFREQMAX1;
+            Guid gP2 = GUID_PROCFREQMAX2;
+            uint r1 = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref gP1, pMhz);
+            uint r2 = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref gP2, pMhz);
+            uint r3 = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref gE,  eMhz);
+            uint r4 = PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+            return (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0);
+        } finally {
+            LocalFree(pGuid);
+        }
+    }
 
     public static bool IsOnAc() {
         SYSTEM_POWER_STATUS s;
@@ -363,25 +418,59 @@ function Sync-ProcessAffinity {
 }
 
 function Export-DaemonState {
-    param([bool]$OnAc, [string]$ModeTag, [string]$FanProf, [string]$CpuProf, [hashtable]$SyncResult)
+    param(
+        [bool]$OnAc,
+        [string]$ModeTag,
+        [string]$FanProf,
+        [string]$CpuProf,
+        [hashtable]$SyncResult,
+        [bool]$SustainedActive = $false,
+        [double]$LivePkgW = -1.0
+    )
     try {
         $obj = [ordered]@{
-            updated_at     = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-            daemon_pid     = $PID
-            power_state    = $(if ($OnAc) { 'AC' } else { 'DC' })
-            mode           = $ModeTag
-            ac_pref        = (Get-AcModePref)
-            refresh_hz     = [AutoOptNative3]::GetPrimaryRefreshHz()
-            battery_pct    = [AutoOptNative3]::GetBatteryPct()
-            fan_profile    = $FanProf
-            cpu_profile    = $CpuProf
-            e_only_count   = [int]$SyncResult.EOnlyCount
-            lpe_count      = @($SyncResult.LpeList).Count
-            lpe_processes  = @($SyncResult.LpeList)
+            updated_at           = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+            daemon_pid           = $PID
+            power_state          = $(if ($OnAc) { 'AC' } else { 'DC' })
+            mode                 = $ModeTag
+            ac_pref              = (Get-AcModePref)
+            refresh_hz           = [AutoOptNative3]::GetPrimaryRefreshHz()
+            battery_pct          = [AutoOptNative3]::GetBatteryPct()
+            fan_profile          = $FanProf
+            cpu_profile          = $CpuProf
+            sustained_cap_active = $SustainedActive
+            live_pkg_w           = $(if ($LivePkgW -ge 0) { [Math]::Round($LivePkgW, 1) } else { $null })
+            e_only_count         = [int]$SyncResult.EOnlyCount
+            lpe_count            = @($SyncResult.LpeList).Count
+            lpe_processes        = @($SyncResult.LpeList)
         }
         $json = $obj | ConvertTo-Json -Depth 5
         [IO.File]::WriteAllText($script:StateFile, $json, [Text.UTF8Encoding]::new($false))
     } catch {}
+}
+
+function Get-CpuPolicyMap {
+    $cfg = Get-Content -LiteralPath $script:CpuConfig -Raw -Encoding utf8 | ConvertFrom-Json
+    $map = @{}
+    foreach ($prop in $cfg.profiles.PSObject.Properties) {
+        $v = $prop.Value
+        $sc = $v.sustained_cap
+        $map[$prop.Name] = @{
+            Pl1Ac       = [int]$v.pl1_w
+            Pl2Ac       = [int]$v.pl2_w
+            Pl1Dc       = $(if ($null -ne $v.pl1_w_dc) { [int]$v.pl1_w_dc } else { 18 })
+            Pl2Dc       = $(if ($null -ne $v.pl2_w_dc) { [int]$v.pl2_w_dc } else { 28 })
+            BasePMhzAc  = [int]$v.p_max_mhz_ac
+            BaseEMhzAc  = [int]$v.e_max_mhz_ac
+            HasSust     = ($null -ne $sc -and $sc.enabled -eq $true)
+            EnterW      = $(if ($sc) { [double]$sc.enter_pkg_w } else { 999.0 })
+            ExitW       = $(if ($sc) { [double]$sc.exit_pkg_w } else { 0.0 })
+            EnterTicks  = $(if ($sc) { [int]$sc.enter_ticks } else { 2 })
+            SustPMhz    = $(if ($sc) { [int]$sc.p_mhz } else { 0 })
+            SustEMhz    = $(if ($sc) { [int]$sc.e_mhz } else { 0 })
+        }
+    }
+    return $map
 }
 
 function Apply-AcMode {
@@ -391,7 +480,7 @@ function Apply-AcMode {
 
     $wantFan = if ($isMax) { 'cool_performance' } elseif ($isStockAgg) { 'quiet_continuous' } else { $AcFanProfile }
     $wantCpu = if ($isMax) { 'ac_max_perf' } elseif ($isStockAgg) { 'ac_aggressive_nolpe' } else { $CpuProfile }
-    $modeTag = if ($isMax) { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_QuietFlow_NoLPE' } else { 'AC_DesktopPerf' }
+    $modeTag = if ($isMax) { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_BalancedQuiet_NoLPE' } else { 'AC_PeakPerf' }
 
     $drvOk = Ensure-BoeDriverRunning
     try {
@@ -406,11 +495,11 @@ function Apply-AcMode {
     Start-Sleep -Milliseconds 600
     $hzRes = [AutoOptNative3]::SetSmartRefreshHz([uint32]$AcRefreshHz, $true)
     $r = Sync-ProcessAffinity -Sets $Sets -OnAc $true -NoLpe:$isStockAgg
-    Export-DaemonState -OnAc $true -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r
+    Export-DaemonState -OnAc $true -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r -SustainedActive $false
     if ($isStockAgg) {
-        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(1800/2000常转微风,满载5300不封顶) | CPU={3}(75/90W,空闲P核0%休眠) | 全进程锁6P+8E={4}个(LP-E零负载)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.EOnlyCount)
+        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(1800/2000常转微风) | CPU={3}(45/58W,短爆发不限/长载3.5G-2.8G,空闲P核休眠) | 全进程锁6P+8E={4}个(LP-E不启动)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.EOnlyCount)
     } else {
-        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2} | CPU={3} | 前台解锁={4} | 后台驻LP-E={5}个(EcoQoS已还原)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.Unlocked, @($r.LpeList).Count)
+        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(满载5300不封顶) | CPU={3}(72/90W,短爆发4.8G/长载4.0G-3.2G最大多核甜点) | 前台解锁={4} | 后台驻LP-E={5}个" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.Unlocked, @($r.LpeList).Count)
     }
     [GC]::Collect()
 }
@@ -468,16 +557,25 @@ try {
         return $map
     }
     $fanCfgMtime = (Get-Item -LiteralPath $script:FanConfig).LastWriteTimeUtc
+    $cpuCfgMtime = (Get-Item -LiteralPath $script:CpuConfig).LastWriteTimeUtc
     $expMap = Get-FanExpectMap
-    $b200 = [uint64]::Parse('FE0B0200', 'HexNumber')
-    $b800 = [uint64]::Parse('FE0B0800', 'HexNumber')
-    $bB00 = [uint64]::Parse('FE0B0B00', 'HexNumber')
+    $cpuMap = Get-CpuPolicyMap
+    $b200  = [uint64]::Parse('FE0B0200', 'HexNumber')
+    $b800  = [uint64]::Parse('FE0B0800', 'HexNumber')
+    $bB00  = [uint64]::Parse('FE0B0B00', 'HexNumber')
+    $m5900 = [uint64]::Parse('FEDC5900', 'HexNumber')
 
     $sets = Get-OffloadSets
     $lastAc = [AutoOptNative3]::IsOnAc()
     $lastOv = Get-OverrideMode
     $lastAcPref = Get-AcModePref
     $turboOn = $false
+    $sustainedActive = $false
+    $sustainedHits   = 0
+    $livePkgW        = -1.0
+    [uint32]$prevEnergy = 0
+    $hasPrevEnergy = [AutoOptNative3]::TryRead32($m5900, 0x3C, [ref]$prevEnergy)
+    $prevEnergyTime = [DateTime]::UtcNow
 
     if ($lastAc) { Apply-AcMode -Sets $sets -AcPref $lastAcPref -Override $lastOv } else { Apply-DcMode -Sets $sets }
     if ($RunOnce) { exit 0 }
@@ -491,18 +589,38 @@ try {
             $nowOv = if ($nowAc) { Get-OverrideMode } else { 'auto' }
             $nowAcPref = Get-AcModePref
 
+            # 0. 读取 MCHBAR 真实封装平均功耗 (5秒窗口，用于动态区分短突发与长载多核)
+            [uint32]$curEnergy = 0
+            $nowUtc = [DateTime]::UtcNow
+            if ([AutoOptNative3]::TryRead32($m5900, 0x3C, [ref]$curEnergy)) {
+                $dtSec = ($nowUtc - $prevEnergyTime).TotalSeconds
+                if ($hasPrevEnergy -and $dtSec -ge 1.0 -and $dtSec -le 25.0) {
+                    $dp = if ($curEnergy -ge $prevEnergy) { [uint64]($curEnergy - $prevEnergy) } else { [uint64]0x100000000 + $curEnergy - $prevEnergy }
+                    $calcW = ($dp / 16384.0) / $dtSec
+                    if ($calcW -ge 0.0 -and $calcW -le 130.0) { $livePkgW = $calcW }
+                }
+                $prevEnergy = $curEnergy
+                $prevEnergyTime = $nowUtc
+                $hasPrevEnergy = $true
+            } else {
+                $hasPrevEnergy = $false
+            }
+
             # 1. 供电切换、插电模式切换或 MaxPerf 覆盖标志变更 -> 立即切换
             if (($nowAc -ne $lastAc) -or ($nowOv -ne $lastOv) -or ($nowAc -and ($nowAcPref -ne $lastAcPref))) {
                 $prevAc = $lastAc
                 $lastAc = $nowAc
                 $lastOv = $nowOv
                 $lastAcPref = $nowAcPref
+                $sustainedActive = $false
+                $sustainedHits   = 0
                 if ($turboOn) {
                     [AutoOptNative3]::SetHwPhysicalAddressByOffset(0, $bB00, 0, 2) | Out-Null
                     [AutoOptNative3]::SetHwPhysicalAddressByOffset(2, $bB00, 0, 0) | Out-Null
                     $turboOn = $false
                 }
                 $sets = Get-OffloadSets
+                $cpuMap = Get-CpuPolicyMap
                 if ($nowAc) {
                     if (-not $prevAc) { Write-DaemonLog "检测到供电切换: DC -> AC (已插电, 偏好=$nowAcPref)" }
                     else { Write-DaemonLog "检测到插电模式变更 -> ac_pref=$nowAcPref / override=$nowOv" }
@@ -512,6 +630,35 @@ try {
                     Apply-DcMode -Sets $sets
                 }
                 continue
+            }
+
+            # 1.5 动态「短突发不限频 <-> 长时间多核甜点限频」状态机（仅插电常规双模式）
+            if ($nowAc -and $nowOv -ne 'maxperf' -and $livePkgW -ge 0.0) {
+                $curCpuKey = if ($nowAcPref -eq 'stockfan_aggressive') { 'ac_aggressive_nolpe' } else { $CpuProfile }
+                if ($cpuMap.ContainsKey($curCpuKey) -and $cpuMap[$curCpuKey].HasSust) {
+                    $pol = $cpuMap[$curCpuKey]
+                    if (-not $sustainedActive) {
+                        if ($livePkgW -ge $pol.EnterW) {
+                            $sustainedHits++
+                            if ($sustainedHits -ge $pol.EnterTicks) {
+                                if ([AutoOptNative3]::SetAcFreqLimits([uint32]$pol.SustPMhz, [uint32]$pol.SustEMhz)) {
+                                    $sustainedActive = $true
+                                    Write-DaemonLog ("[动态长载限频] {0} 持续高载 (Pkg={1:F1}W >= {2:F0}W) -> 切入多核甜点 P<={3} / E<={4} MHz" -f $curCpuKey, $livePkgW, $pol.EnterW, $pol.SustPMhz, $pol.SustEMhz)
+                                }
+                            }
+                        } else {
+                            $sustainedHits = 0
+                        }
+                    } else {
+                        if ($livePkgW -le $pol.ExitW) {
+                            if ([AutoOptNative3]::SetAcFreqLimits([uint32]$pol.BasePMhzAc, [uint32]$pol.BaseEMhzAc)) {
+                                $sustainedActive = $false
+                                $sustainedHits   = 0
+                                Write-DaemonLog ("[动态长载解除] {0} 负载回落 (Pkg={1:F1}W <= {2:F0}W) -> 恢复瞬时满血爆发 P/E 不限频 (4.8G/3.8G)" -f $curCpuKey, $livePkgW, $pol.ExitW)
+                            }
+                        }
+                    }
+                }
             }
 
             # 2. MaxPerf 模式下 94°C 自动瞬时 5571 RPM 满转散热保护
@@ -532,14 +679,14 @@ try {
                 }
             }
 
-            # 3. 每 15 秒：自动归队新进程 + 导出完整状态 + 睡眠唤醒/模式重置自愈
+            # 3. 每 15 秒：自动归队新进程 + 导出完整状态 + 睡眠唤醒/功耗墙/曲线自愈
             if ($tick % 3 -eq 0) {
                 $sets = Get-OffloadSets
                 $isStockAgg = ($nowAc -and ($nowOv -ne 'maxperf') -and ($nowAcPref -eq 'stockfan_aggressive'))
                 $r = Sync-ProcessAffinity -Sets $sets -OnAc $nowAc -NoLpe:$isStockAgg
                 $wantFan = if (-not $nowAc) { $DcFanProfile } elseif ($nowOv -eq 'maxperf') { 'cool_performance' } elseif ($isStockAgg) { 'quiet_continuous' } else { $AcFanProfile }
                 $wantCpu = if ($nowAc -and $nowOv -eq 'maxperf') { 'ac_max_perf' } elseif ($isStockAgg) { 'ac_aggressive_nolpe' } else { $CpuProfile }
-                $modeTag = if (-not $nowAc) { 'DC_H-EARtH' } elseif ($nowOv -eq 'maxperf') { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_QuietFlow_NoLPE' } else { 'AC_DesktopPerf' }
+                $modeTag = if (-not $nowAc) { 'DC_H-EARtH' } elseif ($nowOv -eq 'maxperf') { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_BalancedQuiet_NoLPE' } else { 'AC_PeakPerf' }
                 # 防止离电开启节能模式/换屏后刷新率被 Windows 或核显自动压回 60Hz
                 if (-not $nowAc) {
                     $curHz = [AutoOptNative3]::GetPrimaryRefreshHz()
@@ -550,11 +697,21 @@ try {
                         }
                     }
                 }
-                Export-DaemonState -OnAc $nowAc -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r
+                Export-DaemonState -OnAc $nowAc -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r -SustainedActive $sustainedActive -LivePkgW $livePkgW
 
                 if ($r.MovedLpe -gt 0 -or $r.MovedCompute -gt 0 -or $r.Unlocked -gt 0 -or $r.EcoChanged -gt 0) {
                     Write-DaemonLog ("自动归队 ({0}): 新入LP-E={1}, 新锁6P+8E={2}, EcoQoS变更={3}, 解锁全核={4}" -f $modeTag, $r.MovedLpe, $r.MovedCompute, $r.EcoChanged, $r.Unlocked)
                 }
+
+                # 热重载 cpu_profiles.json
+                try {
+                    $nowCpuMtime = (Get-Item -LiteralPath $script:CpuConfig).LastWriteTimeUtc
+                    if ($nowCpuMtime -ne $cpuCfgMtime) {
+                        $cpuCfgMtime = $nowCpuMtime
+                        $cpuMap = Get-CpuPolicyMap
+                        Write-DaemonLog "检测到 cpu_profiles.json 更新，已热重载功耗墙与长载限频策略"
+                    }
+                } catch {}
 
                 # 热重载 fan_profiles.json（修改风扇曲线后 15 秒内自动生效）
                 try {
@@ -569,7 +726,7 @@ try {
                     }
                 } catch {}
 
-                # 检测驱动与 EC 曲线自愈
+                # 检测驱动、EC 曲线与 MCHBAR PL1/PL2 睡眠漂移自愈
                 $curL0 = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, 2)
                 if ($curL0 -lt 0) {
                     if (Ensure-BoeDriverRunning) {
@@ -586,12 +743,36 @@ try {
                         & $script:FanScript -Action Apply -Profile $wantFan | Out-Null
                     }
                 }
+
+                # MCHBAR PL1/PL2 漂移自愈（防止睡眠唤醒或 Intel IPF 把模式2的 45/58W 覆写回 70/80W）
+                if ($cpuMap.ContainsKey($wantCpu)) {
+                    $tPl1 = if ($nowAc) { $cpuMap[$wantCpu].Pl1Ac } else { $cpuMap[$wantCpu].Pl1Dc }
+                    $tPl2 = if ($nowAc) { $cpuMap[$wantCpu].Pl2Ac } else { $cpuMap[$wantCpu].Pl2Dc }
+                    [uint32]$plLo = 0; [uint32]$plHi = 0
+                    if ([AutoOptNative3]::TryRead32($m5900, 0xA0, [ref]$plLo) -and [AutoOptNative3]::TryRead32($m5900, 0xA4, [ref]$plHi)) {
+                        $locked = (($plHi -shr 31) -band 1) -eq 1
+                        if (-not $locked) {
+                            $curPl1 = ($plLo -band 0x7FFF) / 8.0
+                            $curPl2 = ($plHi -band 0x7FFF) / 8.0
+                            if ([Math]::Abs($curPl1 - $tPl1) -gt 1.0 -or [Math]::Abs($curPl2 - $tPl2) -gt 1.0) {
+                                $v1 = [uint16](0x8000 -bor ($tPl1 * 8))
+                                $v2 = [uint16](0x8000 -bor ($tPl2 * 8))
+                                [void][AutoOptNative3]::TryWrite16($m5900, 0xA0, $v1)
+                                [void][AutoOptNative3]::TryWrite16($m5900, 0xA4, $v2)
+                                Write-DaemonLog ("检测到功耗墙漂移 ({0:F0}/{1:F0}W)，已自动补刷为 {2}/{3}W ({4})" -f $curPl1, $curPl2, $tPl1, $tPl2, $modeTag)
+                            }
+                        }
+                    }
+                }
             }
         } catch {
             Write-DaemonLog "守护循环异常: $($_.Exception.Message)"
         }
     }
 } finally {
+    if ($sustainedActive) {
+        try { [void][AutoOptNative3]::SetAcFreqLimits(0, 0) } catch {}
+    }
     if ($turboOn) {
         try {
             [AutoOptNative3]::SetHwPhysicalAddressByOffset(0, $bB00, 0, 2) | Out-Null

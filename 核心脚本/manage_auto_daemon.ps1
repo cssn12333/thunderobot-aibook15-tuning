@@ -87,6 +87,18 @@ function Show-DaemonStatus {
         }
     }
 
+    $stateFile = Join-Path $coreDir 'daemon_state.json'
+    if (Test-Path -LiteralPath $stateFile) {
+        try {
+            $st = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
+            if ($st) {
+                $pkgStr = if ($null -ne $st.live_pkg_w) { "$($st.live_pkg_w) W" } else { '-' }
+                $sustStr = if ($st.sustained_cap_active -eq $true) { '已触发(长载多核甜点限频中)' } else { '未触发(短突发4.8G全放开)' }
+                Write-Host ("  守护快照   : 模式={0} | 风扇={1} | 5s均功={2} | 动态限频={3} ({4})" -f $st.mode, $st.fan_profile, $pkgStr, $sustStr, $st.updated_at) -ForegroundColor Cyan
+            }
+        } catch {}
+    }
+
     if (Test-Path -LiteralPath $logPath) {
         Write-Host "  最近日志   :" -ForegroundColor DarkCyan
         Get-Content -LiteralPath $logPath -Tail 8 -Encoding utf8 | ForEach-Object { Write-Host "    $_" }
