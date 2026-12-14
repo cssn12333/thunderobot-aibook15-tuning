@@ -13,3 +13,6 @@ Thumbs.db
 desktop.ini
 *.tmp
 *.bak
+
+# Locally compiled tray application
+/Aibook.exe

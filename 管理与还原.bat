@@ -1,6 +1,15 @@
 @echo off
-pushd "%~dp0"
-set "PWSH=%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe"
-if not exist "%PWSH%" set "PWSH=pwsh.exe"
-"%PWSH%" -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-ChildItem -LiteralPath (Get-Location) -Recurse -Filter 'run_manage_menu.ps1' | Select-Object -First 1; if ($s) { & $s.FullName } else { Write-Host 'run_manage_menu.ps1 not found' }"
+setlocal
+pushd "%~dp0" || exit /b 1
+set "PS7=%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe"
+if not exist "%PS7%" set "PS7=pwsh.exe"
+if not exist "Aibook.exe" (
+  "%PS7%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0Build.ps1"
+  if errorlevel 1 (
+    pause
+    popd
+    exit /b 1
+  )
+)
+start "" "%~dp0Aibook.exe" status
 popd
