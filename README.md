@@ -10,7 +10,7 @@
 
 - **双插电模式按需秒切（无需重启，守护运行时切换零弹窗）**：
   - **插电模式 1（主机性能版 / 自定义低噪风扇）**：`Geek` 满血底座全面放开 **`PL1=75W / PL2=90W`** + 自研防拉风箱低噪曲线 `smart_quiet`（日常 `1800–2600 RPM` 微风不闷热，重载稳压 `3500–4100 RPM`，日常封顶 `4600/4800 RPM` 告别高频啸叫）+ 短突发优先 P 核 + 轻量常驻后台分流至 LP-E。
-  - **插电模式 2（安静原厂风扇 + 按需快响应 + LP-E 零负载）**：**100% 沿用 EC ROM 原厂 `Performance` 安静风扇策略（1800 起转 / 3600–4000 封顶，守护绝不覆盖）** + `ac_aggressive_nolpe`（空闲 P 核 `0%` 休眠不没事拉起、常规中低载交 8×E 核 `SCHED=5`、短突发交互优先 P 核 `SHORTSCHED=2`、`EPP=30%`、`60/80W`）+ 硬件停放 LP-E（`CPMAXCORES=80%`）并将全部进程锁在带 L3 缓存的 6P+8E 算力芯片（`0x0FFFFF`），实现 **LP-E 零负载**。
+  - **插电模式 2（常转微风不封顶 + 按需快响应 + LP-E 零负载）**：采用专属 `quiet_continuous` 曲线（`Geek` 满血底座，**`1800/2000 RPM` 常转低噪微风永不停转**、`≤66°C` 死稳微风不闷机，中温大滞回安静爬升，**满载取消封顶直冲 `5300/5300 RPM`**）+ `ac_aggressive_nolpe`（空闲 P 核 `0%` 休眠不没事拉起、常规中低载交 8×E 核 `SCHED=5`、短突发交互优先 P 核 `SHORTSCHED=2`、`EPP=30%`、**`PL1=75W / PL2=90W` 不限功耗**）+ 硬件停放 LP-E（`CPMAXCORES=80%`）并将全部进程锁在带 L3 缓存的 6P+8E 算力芯片（`0x0FFFFF`），实现 **LP-E 零负载**。
 - **离电自动切入 H-EARtH 三阶全平台最佳能耗模式**（拔电 5 秒内自动接管，插电自动切回所选插电模式）：
   - **极轻载/后台**：开启 LP-E 低功耗岛（`HETEROCONTAINMENT=1`），轻量高频后台锁在 LP-E 并加装 Windows 11 内核级 **`EcoQoS + IGNORE_TIMER_RESOLUTION`**，让 Compute Tile 彻底断电休眠；
   - **并行负载**：8 颗 Intel 4 E 核甜点限频 **`≤ 2.5 GHz`**（`EPP=75%`）；
@@ -31,7 +31,7 @@ flowchart LR
     Daemon["Thunderobot_AutoOpt_Daemon\n(开机静默最高权限守护 / 5s轮询)"] --> Check{"供电状态检测"}
     Check -->|"AC 插电"| Mode{"ac_mode.txt"}
     Mode -->|"desktop_perf (模式1)"| AC1["主机性能版\nGeek 75/90W + smart_quiet 自定义曲线\nSHORTSCHED=2 / 后台驻LP-E / 最高原生Hz"]
-    Mode -->|"stockfan_aggressive (模式2)"| AC2["安静原厂风扇+LP-E零负载版\n纯原厂 Performance ROM 风扇(不覆盖)\n空闲P核0%休眠 + SHORTSCHED=2 + LP-E零负载(0x0FFFFF)"]
+    Mode -->|"stockfan_aggressive (模式2)"| AC2["常转微风不封顶+LP-E零负载版\nquiet_continuous(1800常转/5300不封顶)+75/90W\n空闲P核0%休眠 + SHORTSCHED=2 + LP-E零负载(0x0FFFFF)"]
     Mode -->|"override=maxperf"| AC3["临时极限跑分\ncool_performance + 78/90W + 94C 5571满转"]
     Check -->|"DC 离电"| DC["H-EARtH 全平台深层能效\nLP-E岛+EcoQoS / E<=2.5G / P<=3.3G / 18-28W\n双NVMe PS4 + RTD3 + S0ix断网 + 120Hz + 微风压温"]
 ```
@@ -55,7 +55,7 @@ flowchart LR
 | 入口脚本 | 用途说明 | 是否需管理员 |
 |---|---|---|
 | `插电模式1_主机性能版.bat` | 切换为插电**主机性能版**（自定义低噪风扇 + `75/90W` + LP-E 后台分流）；守护已运行时 5 秒无感生效 | 首次启动守护时需授权一次 |
-| `插电模式2_激进调度原厂风扇.bat` | 切换为插电**安静原厂风扇 + 按需快响应版**（原厂 `Performance` 安静风扇 + 空闲 P 核 0% 休眠/短突发 P 核 + **LP-E 零负载**） | 首次启动守护时需授权一次 |
+| `插电模式2_激进调度原厂风扇.bat` | 切换为插电**常转微风不封顶 + 按需快响应版**（`1800/2000` 常转低噪、满载 `5300 RPM` 不封顶、`75/90W`、空闲 P 核 0% 休眠/短突发 P 核 + **LP-E 零负载**） | 首次启动守护时需授权一次 |
 | `一键启动调度.bat` | 注册并立即启动开机静默全自动守护任务（`Thunderobot_AutoOpt_Daemon`） | 是（自动弹 UAC） |
 | `一键恢复原厂.bat` | 停止并卸载开机守护，**彻底还原原厂**风扇曲线、散热模式、功耗墙、电源方案、刷新率、EcoQoS 与全 22 核调度 | 是（自动弹 UAC） |
 | `查看实时状态.bat` | 随时查看当前供电、模式、刷新率、守护日志、EC 四路温度/转速/10 档表、CPU 频率/功耗墙与三类核负载 | 否 |

@@ -29,8 +29,8 @@
       "pl2_w_dc": 28
     },
     "ac_aggressive_nolpe": {
-      "label": "插电安静快响应+LP-E零负载（配合原厂Performance风扇）",
-      "description": "插电：不限频(4.8G/3.8G)、短突发优先P核(SHORTSCHED=2)+长线程交Thread Director(SCHED=5)不没事乱拉P核、空闲P核0%休眠、EPP=30%+15ms平顺快响应、关闭LP-E遏制并硬件停放LP-E(CPMAXCORES=80%)实现LP-E零负载 + PL1=60W / PL2=80W（匹配原厂Performance安静风扇）；离电继续走 H-EARtH 三阶能效(18/28W)。",
+      "label": "插电常转微风不封顶 + 空闲P核休眠 + LP-E零负载",
+      "description": "插电：不限频(4.8G/3.8G)、短突发优先P核(SHORTSCHED=2)+长线程交Thread Director(SCHED=5)不没事乱拉P核、空闲P核0%休眠、EPP=30%+15ms平顺快响应、关闭LP-E遏制并硬件停放LP-E(CPMAXCORES=80%)实现LP-E零负载 + 放开功耗墙 PL1=75W / PL2=90W（配合 quiet_continuous 常转微风且最高5300 RPM不封顶曲线）；离电继续走 H-EARtH 三阶能效(18/28W)。",
       "p_max_mhz_ac": 0,
       "e_max_mhz_ac": 0,
       "p_max_mhz_dc": 3300,
@@ -48,8 +48,8 @@
       "short_sched_policy_ac": 2,
       "snappy_boost": true,
       "aggressive_ramp": false,
-      "pl1_w": 60,
-      "pl2_w": 80,
+      "pl1_w": 75,
+      "pl2_w": 90,
       "pl1_w_dc": 18,
       "pl2_w_dc": 28
     },

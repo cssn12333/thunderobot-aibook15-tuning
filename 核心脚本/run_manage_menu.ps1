@@ -11,7 +11,7 @@ Write-Host '================================================================' -F
 Write-Host '  雷神 aibook 15 全自动性能/风扇/续航守护 管理菜单' -ForegroundColor Cyan
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host '  [1] 插电模式 1：主机性能版 (自定义低噪曲线 + 75/90W + LP-E后台分流)'
-Write-Host '  [2] 插电模式 2：安静原厂风扇+LP-E零负载 (原厂Performance风扇 + 空闲P核休眠 + 短突发P核)'
+Write-Host '  [2] 插电模式 2：常转微风不封顶+LP-E零负载 (1800/2000常转 + 满载5300 + 75/90W + 空闲P核休眠)'
 Write-Host '  [3] 临时极限跑分模式 (78/90W + 5300强冷 + 94C 5571满转保护)'
 Write-Host '  [4] 重装或立即重启 开机静默全自动守护 (管理员)'
 Write-Host '  [5] 彻底卸载开机守护 并一键还原原厂默认 (管理员)'
@@ -30,7 +30,7 @@ switch ($choice) {
     '2' {
         [IO.File]::WriteAllText($acFile, "stockfan_aggressive`r`n", [Text.UTF8Encoding]::new($false))
         if (Test-Path -LiteralPath $flagPath) { Remove-Item -LiteralPath $flagPath -Force -ErrorAction SilentlyContinue }
-        Write-Host '已切换至【插电模式 2：激进调度+原厂风扇+LP-E零负载】，后台守护将在 5 秒内自动接管。' -ForegroundColor Green
+        Write-Host '已切换至【插电模式 2：常转微风不封顶+空闲P核休眠+LP-E零负载】，后台守护将在 5 秒内自动接管。' -ForegroundColor Green
         Start-Sleep -Seconds 3
     }
     '3' {
