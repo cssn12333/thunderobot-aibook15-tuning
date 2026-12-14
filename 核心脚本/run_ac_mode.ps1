@@ -31,20 +31,28 @@ Write-Host '================================================================' -F
 Write-Host ("  正在切换 -> {0}" -f $titleMap[$Mode]) -ForegroundColor Cyan
 Write-Host '================================================================' -ForegroundColor Cyan
 
-# 检测后台守护是否已在运行
-$daemonAlive = $false
+# 检测后台守护是否已在运行，且版本与磁盘上的 auto_opt_daemon.ps1 一致
+$daemonAlive   = $false
+$daemonCurrent = $false
+$daemonScript  = Join-Path $coreDir 'auto_opt_daemon.ps1'
+$diskMtime     = if (Test-Path -LiteralPath $daemonScript) { (Get-Item -LiteralPath $daemonScript).LastWriteTimeUtc.ToString('o') } else { '' }
 if (Test-Path -LiteralPath $stateFile) {
     try {
         $st = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
         if ($st -and $st.daemon_pid) {
             $gp = Get-Process -Id ([int]$st.daemon_pid) -ErrorAction SilentlyContinue
-            if ($gp -and $gp.Name -eq 'pwsh') { $daemonAlive = $true }
+            if ($gp -and $gp.Name -eq 'pwsh') {
+                $daemonAlive = $true
+                if ($st.script_mtime -and $st.script_mtime -eq $diskMtime) {
+                    $daemonCurrent = $true
+                }
+            }
         }
     } catch {}
 }
 
-if ($daemonAlive) {
-    Write-Host '  后台管理员守护运行中，等待 7 秒自动无感切换（无需管理员弹窗）...' -ForegroundColor Yellow
+if ($daemonAlive -and $daemonCurrent) {
+    Write-Host '  后台新版管理员守护运行中，等待 7 秒自动无感切换（无需管理员弹窗）...' -ForegroundColor Yellow
     Start-Sleep -Seconds 7
     if (Test-Path -LiteralPath $logFile) {
         Write-Host "`n  最近守护日志：" -ForegroundColor DarkCyan
@@ -54,6 +62,10 @@ if ($daemonAlive) {
     Write-Host ''
     [void](Read-Host '按回车键关闭窗口')
 } else {
-    Write-Host '  检测到后台守护尚未运行，即将拉起管理员授权启动守护并应用本模式...' -ForegroundColor Yellow
+    if ($daemonAlive) {
+        Write-Host '  检测到后台运行的是旧版守护进程，即将弹出管理员授权重启并加载新版引擎...' -ForegroundColor Yellow
+    } else {
+        Write-Host '  检测到后台守护尚未运行，即将拉起管理员授权启动守护并应用本模式...' -ForegroundColor Yellow
+    }
     & $startPs1
 }

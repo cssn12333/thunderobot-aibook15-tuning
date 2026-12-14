@@ -39,6 +39,7 @@ $script:LpeConfig  = Join-Path $script:RootDir 'lpe_offload.json'
 $script:FanConfig  = Join-Path $script:RootDir 'fan_profiles.json'
 $script:CpuConfig  = Join-Path $script:RootDir 'cpu_profiles.json'
 
+$script:SelfMtime  = (Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc.ToString('o')
 $script:MaskLpe     = [IntPtr]0x300000   # CPU 20, 21 (2x LP-E on SoC Tile)
 $script:MaskEOnly   = [IntPtr]0x0003FC   # CPU 2..9   (8x Intel 4 E-cores on Compute Tile)
 $script:MaskCompute = [IntPtr]0x0FFFFF   # CPU 0..19  (6P+8E Compute Tile ONLY, 0% LP-E)
@@ -431,6 +432,7 @@ function Export-DaemonState {
         $obj = [ordered]@{
             updated_at           = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
             daemon_pid           = $PID
+            script_mtime         = $script:SelfMtime
             power_state          = $(if ($OnAc) { 'AC' } else { 'DC' })
             mode                 = $ModeTag
             ac_pref              = (Get-AcModePref)
@@ -558,6 +560,7 @@ try {
     }
     $fanCfgMtime = (Get-Item -LiteralPath $script:FanConfig).LastWriteTimeUtc
     $cpuCfgMtime = (Get-Item -LiteralPath $script:CpuConfig).LastWriteTimeUtc
+    $acModeMtime = if (Test-Path -LiteralPath $script:AcModeFile) { (Get-Item -LiteralPath $script:AcModeFile).LastWriteTimeUtc } else { [DateTime]::MinValue }
     $expMap = Get-FanExpectMap
     $cpuMap = Get-CpuPolicyMap
     $b200  = [uint64]::Parse('FE0B0200', 'HexNumber')
@@ -588,6 +591,8 @@ try {
             $nowAc = [AutoOptNative3]::IsOnAc()
             $nowOv = if ($nowAc) { Get-OverrideMode } else { 'auto' }
             $nowAcPref = Get-AcModePref
+            $nowAcMtime = if (Test-Path -LiteralPath $script:AcModeFile) { (Get-Item -LiteralPath $script:AcModeFile).LastWriteTimeUtc } else { [DateTime]::MinValue }
+            $acFileTouched = ($nowAc -and ($nowAcMtime -ne $acModeMtime))
 
             # 0. 读取 MCHBAR 真实封装平均功耗 (5秒窗口，用于动态区分短突发与长载多核)
             [uint32]$curEnergy = 0
@@ -606,12 +611,13 @@ try {
                 $hasPrevEnergy = $false
             }
 
-            # 1. 供电切换、插电模式切换或 MaxPerf 覆盖标志变更 -> 立即切换
-            if (($nowAc -ne $lastAc) -or ($nowOv -ne $lastOv) -or ($nowAc -and ($nowAcPref -ne $lastAcPref))) {
+            # 1. 供电切换、插电模式切换（含重点当前模式）或 MaxPerf 覆盖标志变更 -> 立即切换
+            if (($nowAc -ne $lastAc) -or ($nowOv -ne $lastOv) -or ($nowAc -and ($nowAcPref -ne $lastAcPref)) -or $acFileTouched) {
                 $prevAc = $lastAc
                 $lastAc = $nowAc
                 $lastOv = $nowOv
                 $lastAcPref = $nowAcPref
+                $acModeMtime = $nowAcMtime
                 $sustainedActive = $false
                 $sustainedHits   = 0
                 if ($turboOn) {

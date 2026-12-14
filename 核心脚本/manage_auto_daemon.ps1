@@ -30,11 +30,26 @@ function Get-RunningDaemonProcs {
 }
 
 function Stop-RunningDaemon {
+    $stopped = @{}
     $procs = Get-RunningDaemonProcs
     foreach ($p in $procs) {
         try {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+            $stopped[$p.ProcessId] = $true
             Write-Host ("  已停止旧守护进程 PID={0}" -f $p.ProcessId) -ForegroundColor Yellow
+        } catch {}
+    }
+    $statePath = Join-Path $coreDir 'daemon_state.json'
+    if (Test-Path -LiteralPath $statePath) {
+        try {
+            $st = Get-Content -LiteralPath $statePath -Raw -Encoding utf8 | ConvertFrom-Json
+            if ($st -and $st.daemon_pid -and (-not $stopped.ContainsKey([int]$st.daemon_pid))) {
+                $gp = Get-Process -Id ([int]$st.daemon_pid) -ErrorAction SilentlyContinue
+                if ($gp -and $gp.Name -eq 'pwsh') {
+                    Stop-Process -Id $gp.Id -Force -ErrorAction SilentlyContinue
+                    Write-Host ("  已停止旧守护进程 PID={0} (来自状态快照)" -f $gp.Id) -ForegroundColor Yellow
+                }
+            }
         } catch {}
     }
 }
