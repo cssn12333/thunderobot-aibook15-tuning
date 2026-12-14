@@ -497,7 +497,7 @@ function Apply-AcMode {
     $r = Sync-ProcessAffinity -Sets $Sets -OnAc $true -NoLpe:$isStockAgg
     Export-DaemonState -OnAc $true -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r -SustainedActive $false
     if ($isStockAgg) {
-        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(1800/2000常转微风) | CPU={3}(45/58W,短爆发不限/长载3.5G-2.8G,空闲P核休眠) | 全进程锁6P+8E={4}个(LP-E不启动)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.EOnlyCount)
+        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(1800/2000常转微风,<3500RPM安静区) | CPU={3}(40/55W,短爆发不限/长载3.4G-2.7G,空闲P核休眠) | 全进程锁6P+8E={4}个(LP-E不启动)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.EOnlyCount)
     } else {
         Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2}(满载5300不封顶) | CPU={3}(72/90W,短爆发4.8G/长载4.0G-3.2G最大多核甜点) | 前台解锁={4} | 后台驻LP-E={5}个" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.Unlocked, @($r.LpeList).Count)
     }
@@ -632,6 +632,28 @@ try {
                 continue
             }
 
+            # 1.4 每 5 秒极轻量 MCHBAR PL1/PL2 漂移守卫（防止 EC/IPF 或睡眠唤醒把 40/55W 覆写回 70/80W）
+            $curWantCpu = if ($nowAc -and $nowOv -eq 'maxperf') { 'ac_max_perf' } elseif ($nowAc -and $nowAcPref -eq 'stockfan_aggressive') { 'ac_aggressive_nolpe' } else { $CpuProfile }
+            if ($cpuMap.ContainsKey($curWantCpu)) {
+                $tPl1 = if ($nowAc) { $cpuMap[$curWantCpu].Pl1Ac } else { $cpuMap[$curWantCpu].Pl1Dc }
+                $tPl2 = if ($nowAc) { $cpuMap[$curWantCpu].Pl2Ac } else { $cpuMap[$curWantCpu].Pl2Dc }
+                [uint32]$plLo = 0; [uint32]$plHi = 0
+                if ([AutoOptNative3]::TryRead32($m5900, 0xA0, [ref]$plLo) -and [AutoOptNative3]::TryRead32($m5900, 0xA4, [ref]$plHi)) {
+                    $locked = (($plHi -shr 31) -band 1) -eq 1
+                    if (-not $locked) {
+                        $curPl1 = ($plLo -band 0x7FFF) / 8.0
+                        $curPl2 = ($plHi -band 0x7FFF) / 8.0
+                        if ([Math]::Abs($curPl1 - $tPl1) -gt 1.0 -or [Math]::Abs($curPl2 - $tPl2) -gt 1.0) {
+                            $v1 = [uint16](0x8000 -bor ($tPl1 * 8))
+                            $v2 = [uint16](0x8000 -bor ($tPl2 * 8))
+                            [void][AutoOptNative3]::TryWrite16($m5900, 0xA0, $v1)
+                            [void][AutoOptNative3]::TryWrite16($m5900, 0xA4, $v2)
+                            Write-DaemonLog ("检测到功耗墙漂移 ({0:F0}/{1:F0}W)，已立即补刷为 {2}/{3}W ({4})" -f $curPl1, $curPl2, $tPl1, $tPl2, $curWantCpu)
+                        }
+                    }
+                }
+            }
+
             # 1.5 动态「短突发不限频 <-> 长时间多核甜点限频」状态机（仅插电常规双模式）
             if ($nowAc -and $nowOv -ne 'maxperf' -and $livePkgW -ge 0.0) {
                 $curCpuKey = if ($nowAcPref -eq 'stockfan_aggressive') { 'ac_aggressive_nolpe' } else { $CpuProfile }
@@ -726,7 +748,7 @@ try {
                     }
                 } catch {}
 
-                # 检测驱动、EC 曲线与 MCHBAR PL1/PL2 睡眠漂移自愈
+                # 检测驱动与 EC 曲线自愈
                 $curL0 = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, 2)
                 if ($curL0 -lt 0) {
                     if (Ensure-BoeDriverRunning) {
@@ -741,27 +763,6 @@ try {
                     if ($curL0 -ne $exp.L0 -or $curL9 -ne $exp.L9 -or $curL1Up -ne $exp.L1Up -or $curL8S0U -ne $exp.L8S0U) {
                         Write-DaemonLog "检测到 EC 风扇曲线被重置，自动补刷 $wantFan"
                         & $script:FanScript -Action Apply -Profile $wantFan | Out-Null
-                    }
-                }
-
-                # MCHBAR PL1/PL2 漂移自愈（防止睡眠唤醒或 Intel IPF 把模式2的 45/58W 覆写回 70/80W）
-                if ($cpuMap.ContainsKey($wantCpu)) {
-                    $tPl1 = if ($nowAc) { $cpuMap[$wantCpu].Pl1Ac } else { $cpuMap[$wantCpu].Pl1Dc }
-                    $tPl2 = if ($nowAc) { $cpuMap[$wantCpu].Pl2Ac } else { $cpuMap[$wantCpu].Pl2Dc }
-                    [uint32]$plLo = 0; [uint32]$plHi = 0
-                    if ([AutoOptNative3]::TryRead32($m5900, 0xA0, [ref]$plLo) -and [AutoOptNative3]::TryRead32($m5900, 0xA4, [ref]$plHi)) {
-                        $locked = (($plHi -shr 31) -band 1) -eq 1
-                        if (-not $locked) {
-                            $curPl1 = ($plLo -band 0x7FFF) / 8.0
-                            $curPl2 = ($plHi -band 0x7FFF) / 8.0
-                            if ([Math]::Abs($curPl1 - $tPl1) -gt 1.0 -or [Math]::Abs($curPl2 - $tPl2) -gt 1.0) {
-                                $v1 = [uint16](0x8000 -bor ($tPl1 * 8))
-                                $v2 = [uint16](0x8000 -bor ($tPl2 * 8))
-                                [void][AutoOptNative3]::TryWrite16($m5900, 0xA0, $v1)
-                                [void][AutoOptNative3]::TryWrite16($m5900, 0xA4, $v2)
-                                Write-DaemonLog ("检测到功耗墙漂移 ({0:F0}/{1:F0}W)，已自动补刷为 {2}/{3}W ({4})" -f $curPl1, $curPl2, $tPl1, $tPl2, $modeTag)
-                            }
-                        }
                     }
                 }
             }

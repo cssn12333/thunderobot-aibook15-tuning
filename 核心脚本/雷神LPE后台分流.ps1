@@ -246,7 +246,11 @@ function Show-LpeStatus {
                     Write-Host ("    - {0,-28} PID={1,6} 累计CPU={2,6:F1}s  内存={3,4:F0}MB" -f $it.Name, $it.Pid, $it.CpuS, $it.MB)
                 }
                 if ($st.e_only_count -gt 0) {
-                    Write-Host ("  当前锁定纯 E 核 (0x0003FC, CPU 2..9) 的前台进程: {0} 个 (离电省电模式)" -f $st.e_only_count) -ForegroundColor Green
+                    if ($st.power_state -eq 'AC') {
+                        Write-Host ("  已锁 6P+8E 算力芯片 (0x0FFFFF, LP-E零负载) 的进程: {0} 个" -f $st.e_only_count) -ForegroundColor Green
+                    } else {
+                        Write-Host ("  当前锁定纯 E 核 (0x0003FC, CPU 2..9) 的前台进程: {0} 个 (离电省电模式)" -f $st.e_only_count) -ForegroundColor Green
+                    }
                 }
             }
         } catch {}
@@ -263,9 +267,11 @@ function Show-LpeStatus {
             Write-Host ("  当前锁定纯 E 核 (0x0003FC, CPU 2..9) 的进程: {0} 个 (离电关闭 LP-E 模式)" -f $eOnlyCount) -ForegroundColor Green
         }
     }
-    if ($compList.Count -gt 0) {
+    if ($compList.Count -gt 0 -and (-not ($usedSnapshot -and $st.power_state -eq 'AC' -and $st.e_only_count -gt 0))) {
         Write-Host ("  已锁定 Compute Tile (0x0FFFFF) 的前台进程: {0} 个" -f $compList.Count) -ForegroundColor Green
-        $compList | ForEach-Object { Write-Host ("    - {0} (PID={1})" -f $_.Name, $_.Id) }
+        if ($compList.Count -le 15) {
+            $compList | ForEach-Object { Write-Host ("    - {0} (PID={1})" -f $_.Name, $_.Id) }
+        }
     }
 }
 

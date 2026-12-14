@@ -91,7 +91,7 @@ switch ($Action) {
             try { if ((Get-Content -LiteralPath $acPrefFile -Raw -Encoding utf8).Trim().ToLowerInvariant() -eq 'stockfan_aggressive') { $acPref = 'stockfan_aggressive' } } catch {}
         }
         $acTxt = if ([WinPowerLine]::IsOnAc()) {
-            if ($acPref -eq 'stockfan_aggressive') { 'AC 插电中 [模式2: 均衡静音日用 | 45/58W | 短爆发4.8G/长载3.5G-2.8G | 常转<3500RPM | LP-E不启动]' }
+            if ($acPref -eq 'stockfan_aggressive') { 'AC 插电中 [模式2: 均衡静音日用 | 40/55W | 短爆发4.8G/长载3.4G-2.7G | 常转<3500RPM | LP-E不启动]' }
             else { 'AC 插电中 [模式1: 峰值性能版 | 72/90W | 短爆发4.8G/长载4.0G-3.2G多核甜点 | 5300不封顶]' }
         } else {
             'DC 离电电池中 (H-EARtH全平台能效: LP-E岛+EcoQoS + E<=2.5G + P<=3.3G + 18/28W + 双NVMe PS4 + 120Hz + 微风清凉压温)'

@@ -37,8 +37,8 @@
       }
     },
     "ac_aggressive_nolpe": {
-      "label": "插电模式2：均衡静音日用（LP-E不启动 + 常转低噪微风 + 短爆发不限 + 长载3.5G/2.8G + 45/58W）",
-      "description": "插电：短突发/单核完全不限频(直冲4.8G/3.8G)、SHORTSCHED=2短突发优先P核+SCHED=5常规交E核+空闲P核0%休眠+EPP=32%+LP-E零负载(CPMAXCORES=80%+0x0FFFFF)+PL1=45W / PL2=58W；连续10秒多核高载(>=36W)自动切入 P<=3.5GHz / E<=2.8GHz 静音高效甜点，多核仍强且低温安静；负载回落秒解锁4.8G。离电：H-EARtH三阶能效(18/28W)。",
+      "label": "插电模式2：均衡静音日用（LP-E不启动 + 常转<3500RPM微风 + 短爆发不限 + 长载3.4G/2.7G + 40/55W）",
+      "description": "插电：短突发/单核完全不限频(直冲4.8G/3.8G)、SHORTSCHED=2短突发优先P核+SCHED=5常规交E核+空闲P核0%休眠+EPP=32%+LP-E零负载(CPMAXCORES=80%+0x0FFFFF)+PL1=40W / PL2=55W；连续10秒多核高载(>=34W)自动切入 P<=3.4GHz / E<=2.7GHz 静音高效甜点，满载持续压在<3500 RPM安静区且多核仍保~80%实力；负载回落秒解锁4.8G。离电：H-EARtH三阶能效(18/28W)。",
       "p_max_mhz_ac": 0,
       "e_max_mhz_ac": 0,
       "p_max_mhz_dc": 3300,
@@ -56,17 +56,17 @@
       "short_sched_policy_ac": 2,
       "snappy_boost": true,
       "aggressive_ramp": false,
-      "pl1_w": 45,
-      "pl2_w": 58,
+      "pl1_w": 40,
+      "pl2_w": 55,
       "pl1_w_dc": 18,
       "pl2_w_dc": 28,
       "sustained_cap": {
         "enabled": true,
-        "enter_pkg_w": 36,
-        "exit_pkg_w": 26,
+        "enter_pkg_w": 34,
+        "exit_pkg_w": 24,
         "enter_ticks": 2,
-        "p_mhz": 3500,
-        "e_mhz": 2800
+        "p_mhz": 3400,
+        "e_mhz": 2700
       }
     },
     "performance_cool": {

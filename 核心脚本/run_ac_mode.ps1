@@ -13,7 +13,7 @@ $startPs1  = Join-Path $coreDir 'run_start_auto.ps1'
 
 $titleMap = @{
     desktop_perf        = '插电模式 1：峰值性能版（瞬时4.8G满爆发 + 长载4.0G/3.2G最大多核甜点 + 72/90W + 5300不封顶）'
-    stockfan_aggressive = '插电模式 2：均衡静音日用版（LP-E不启动 + 常转低噪<3500RPM微风 + 短爆发4.8G + 长载3.5G/2.8G + 45/58W）'
+    stockfan_aggressive = '插电模式 2：均衡静音日用版（LP-E不启动 + 常转低噪<3500RPM微风 + 短爆发4.8G + 长载3.4G/2.7G + 40/55W）'
 }
 $Host.UI.RawUI.WindowTitle = "雷神 aibook 15 - $($titleMap[$Mode])"
 
