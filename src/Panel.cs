@@ -78,7 +78,7 @@ internal sealed partial class PanelWindow {
         ResumeLayout(true);
     }
     void ConfirmRestore(){
-        if(MessageBox.Show("要恢复启用前的电源方案并移除登录启动吗？","雷神调度",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)Dispatch("restore");
+        if(MessageBox.Show("恢复风扇表、功耗墙和电源方案并移除登录启动？删除驱动登录任务时需管理员授权。","雷神调度",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)Dispatch("restore");
     }
     void Reveal(){
         RefreshView();Show();WindowState=FormWindowState.Normal;Activate();
@@ -86,11 +86,11 @@ internal sealed partial class PanelWindow {
     void RefreshView(){
         Color accent=policy.Host?Blue:Green;
         mode.Text=Mode;mode.ForeColor=accent;
-        string state=policy.Index==0?"按需响应":"持续负载";
+        string state=policy.Hot?"局部控温":(policy.Index>0||policy.Wide)?"持续负载":"按需响应";
         caption.Text=state+"    /    "+policy.Limit;
         watts.Text=sensor.Watts<0?"采样中":sensor.Watts.ToString("F1")+" W";
         load.Text=sensor.Seconds<0.2?"—":sensor.Busy.ToString("F0")+" %";
-        detail.Text="原厂自动温控    ·    "+(sensor.Watts<0?"暂无功耗读数，按负载调节":"按封装功耗和负载调节频率");
+        detail.Text=thermal.Detail();
         sub.Text=policy.DC?"下次插电使用":"插电模式";
         dayItem.Checked=!Install.Host;hostItem.Checked=Install.Host;
         quiet.BackColor=Install.Host?Pale:Green;quiet.ForeColor=Install.Host?Ink:Color.White;

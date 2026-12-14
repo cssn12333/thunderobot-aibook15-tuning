@@ -1,0 +1,69 @@
+using System;
+
+// The EC handles fan hysteresis autonomously. This slower controller controls heat input.
+// Rise slowly under sustained work; keep room for short tasks when the chassis has cooled.
+internal sealed class Heat {
+    public readonly bool Host,DC;
+    public int PL1,PL2;
+    int recovery,light,hot,stalled,seconds;
+    public Heat(bool host,bool dc) {
+        Host=host&&!dc; DC=dc;
+        Reset();
+    }
+    void Reset(){ PL1=DC?18:Host?56:33;PL2=DC?28:Host?66:46;recovery=hot=light=seconds=0; }
+    void Cut(int a,int b){
+        // Re-observing a looser ceiling must not cancel an ongoing recovery.
+        if(PL1>a || PL2>b)recovery=0;
+        PL1=Math.Min(a,PL1);PL2=Math.Min(b,PL2);
+    }
+    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step){
+        seconds+=step;
+        bool chargingFans=fan1<3000 || fan2<3150;
+        bool easy=temp<=76 && (w<0?busy<18:w<(DC?12:Host?35:24));
+        light=easy?light+step:0;
+        hot=temp>=96?hot+step:0;
+        stalled=(temp>=83 && (fan1<1000||fan2<1000))?stalled+step:0;
+        if(temp>=100 || cpuCase>=76 || wifi>=65 || body>=58 || stalled>=6){
+            Cut(DC?15:24,DC?18:26);return;
+        }
+        if(light>=4){Reset();return;}
+        if(DC){
+            if(temp>=90||cpuCase>=66||body>=49)Cut(15,18);
+            else if(temp>=82||body>=45)Cut(18,21);
+            return;
+        }
+        if(!Host){
+            if(temp>=95||body>=51||cpuCase>=69){Cut(26,28);return;}
+            if(temp>=90||fan2>3600||body>=47){Cut(30,32);return;}
+            if(temp>=84||w>34){Cut(33,35);}
+            if(temp<=82 && fan2<3350 && cpuCase<=63 && body<45 && PL1<33){
+                recovery+=step;
+                if(recovery>=14){PL1=Math.Min(33,PL1+2);PL2=PL1+2;recovery=0;}
+            }else if(temp>82)recovery=0;
+            return;
+        }
+        if(temp>=98||hot>=5||fan2>=4580||body>=52||cpuCase>=72){
+            Cut(42,43);return;
+        }
+        if(temp>=96||fan2>4400||body>=49||cpuCase>=69){Cut(46,46);return;}
+        if(temp>=92 && chargingFans){Cut(44,46);return;}
+        if(temp>=93){Cut(48,48);recovery=0;return;}
+        if(temp>=88 || (seconds>=5 && w>=49)){Cut(50,52);}
+        else if(temp>=83){Cut(53,56);}
+        if(PL1<40 && temp<=82 && !chargingFans && cpuCase<66 && body<46 && stalled==0){
+            recovery+=step;
+            if(recovery>=5){PL1=42;PL2=44;recovery=0;}
+            return;
+        }
+        int warmTarget=temp<=89?50:48;
+        if(temp<=92 && !chargingFans && fan2<4350 && cpuCase<68 && body<48 && PL1<warmTarget){
+            recovery+=step;
+            if(recovery>=6){
+                PL1=Math.Min(PL1+2,warmTarget);PL2=PL1; recovery=0;
+            }
+        }else if(temp<=83 && PL1<48 && cpuCase<65 && body<47){
+            recovery+=step;
+            if(recovery>=10){PL1=Math.Min(PL1+3,48);PL2=PL1+1; recovery=0;}
+        }else recovery=0;
+    }
+}

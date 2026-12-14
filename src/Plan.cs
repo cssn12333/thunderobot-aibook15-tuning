@@ -70,7 +70,7 @@ internal static class Plan {
         Set(g,false,sub,new Guid(key),ac);Set(g,true,sub,new Guid(key),dc);
     }
     public static void Configure(Guid g,bool host){
-        Both(g,CPU,"93b8b6dc-0698-4d1c-9ee4-0644e900c85d",5,5); // long threads auto
+        Both(g,CPU,"93b8b6dc-0698-4d1c-9ee4-0644e900c85d",host?2:5,5); // host prefers P, never hard-pin
         Both(g,CPU,"bae08b81-2d5e-4688-ad6a-13243356654b",2,5); // prefer fast cores on short AC work
         Both(g,CPU,"be337238-0d82-4146-a960-4f3749d470c7",2,2);
         Both(g,CPU,"0cc5b647-c1df-4637-891a-dec35c318583",15,0);

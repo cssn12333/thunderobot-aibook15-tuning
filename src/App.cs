@@ -47,7 +47,23 @@ internal static class Install {
             else reg.DeleteValue(Item,false);
         }
     }
-    public static void Undo(){
+    public static void RemoveDriverTask(){
+        const string task="AibookTuner4-BOE-Start";
+        string tool=Path.Combine(Environment.SystemDirectory,"schtasks.exe");
+        try{
+            var query=new ProcessStartInfo(tool,"/Query /TN "+task){CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true};
+            using(var p=Process.Start(query)){p.StandardOutput.ReadToEnd();p.StandardError.ReadToEnd();p.WaitForExit();if(p.ExitCode!=0)return;}
+            var remove=new ProcessStartInfo(tool,"/Delete /TN "+task+" /F"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden};
+            using(var p=Process.Start(remove)){
+                p.WaitForExit();if(p.ExitCode!=0)throw new Exception("任务删除失败");
+            }
+            Log("已取消原厂驱动登录任务");
+        }catch(Exception ex){
+            Log("保留原厂驱动登录任务 "+ex.Message);
+            MessageBox.Show("驱动登录任务仍在，请在任务计划程序删除 "+task+"。","雷神调度");
+        }
+    }
+    public static void Undo(bool removeTask=true){
         if(Load()){
             if(Plan.Current()==Id){
                 try{Plan.Activate(Old);}catch{Plan.Activate(Plan.Balanced);}
@@ -55,7 +71,7 @@ internal static class Install {
             if(Plan.Owned(Id))Plan.Delete(Id);
             File.Delete(PathOf("plans.txt"));
         }
-        Startup(false); File.Delete(PathOf("preference.txt"));Log("还原完成，已取消登录启动。");
+        Startup(false); File.Delete(PathOf("preference.txt"));if(removeTask)RemoveDriverTask();Log("还原完成，已取消登录启动。");
     }
 }
 internal static class Entry {
@@ -79,7 +95,7 @@ internal static class Entry {
                     }
                     throw new Exception("已有调度进程尚未就绪，请查看 events.log");
                 }
-                if(cmd=="restore"){Install.Undo();return 0;}
+                if(cmd=="restore"){Thermal.Recover();Install.Undo();return 0;}
                 bool exists=Install.Load();
                 if(cmd=="status"&&(!exists||Plan.Current()!=Install.Id)){
                     MessageBox.Show("调度未运行。双击「一键启动调度」即可启用。","雷神 aibook 15");return 0;
@@ -95,7 +111,7 @@ internal static class Entry {
                         ui.Start(cmd);Application.Run();
                     }
                 }catch{
-                    if(!exists)Install.Undo();
+                    if(!exists)Install.Undo(false);
                     throw;
                 }
             }
@@ -112,7 +128,7 @@ internal sealed partial class PanelWindow:Form {
     System.Windows.Forms.Timer poll=new System.Windows.Forms.Timer();
     List<EventWaitHandle> events=new List<EventWaitHandle>();
     List<RegisteredWaitHandle> waits=new List<RegisteredWaitHandle>();
-    Policy policy;
+    Policy policy; readonly Thermal thermal=new Thermal();
     Sample sensor=new Sample();
     int failures;
     bool closed;
@@ -121,8 +137,8 @@ internal sealed partial class PanelWindow:Form {
     void Dispatch(string cmd) {
         if(closed)return;
         try{
-            if(cmd=="restore"){Install.Undo();Exit();return;}
-            if(cmd=="status"){Reveal();return;}
+            if(cmd=="restore"){poll.Stop();thermal.Stop(); Install.Undo();Exit();return;}
+            if(cmd=="status"){Reveal();return;} if(cmd=="start")thermal.Retry();
             if(cmd=="daily"||cmd=="host")Install.Host=cmd=="host";
             Apply(true);
             Install.SaveMode(); Install.Startup(true);
@@ -134,14 +150,17 @@ internal sealed partial class PanelWindow:Form {
         Plan.Limits(Install.Id,new Policy(Install.Host,false));
         Plan.Limits(Install.Id,new Policy(false,true));
         Plan.Activate(Install.Id);
-        policy=p;
+        policy=p; thermal.Start(p);
         sensor.Tick();
-        poll.Interval=policy.DC?6000:2000;
+        poll.Interval=policy.DC?4000:1000;
         Install.Log(Mode+"  "+Plan.Summary(Install.Id,policy.DC));
         RefreshView();
     }
     public void Start(string cmd){
         IntPtr handle=Handle;
+        AppDomain.CurrentDomain.ProcessExit+=delegate{thermal.Stop();};
+        AppDomain.CurrentDomain.UnhandledException+=delegate{thermal.Stop();};
+        Application.ApplicationExit+=delegate{thermal.Stop();};
         foreach(string name in Entry.Commands){
             var ev=new EventWaitHandle(false,EventResetMode.AutoReset,Entry.Prefix+name);
             events.Add(ev);
@@ -159,24 +178,31 @@ internal sealed partial class PanelWindow:Form {
     }
     protected override void WndProc(ref Message m){
         base.WndProc(ref m);
+        if(m.Msg==0x16 && m.WParam!=IntPtr.Zero){poll.Stop();thermal.Stop();}
         if(m.Msg==0x218 && policy!=null && !closed){ // PBT_APMPOWERSTATUSCHANGE / automatic resume
             int code=m.WParam.ToInt32();
-            if((code==10 && Battery!=policy.DC) || code==18)BeginInvoke((Action)delegate{Tick(code==18);});
+            if(code==4)thermal.Stop(); if(code==18)thermal.Retry(); if((code==10 && Battery!=policy.DC) || code==18)BeginInvoke((Action)delegate{Tick(code==18);});
         }
     }
     void Tick(bool resumed){
         if(closed)return;
         try{
             if(Plan.Current()!=Install.Id){Install.Log("检测到外部切换，停止调度。");Exit();return;}
-            if(resumed||policy.DC!=Battery||failures>0){Apply(failures>0);failures=0;return;}
+            if(resumed||policy.DC!=Battery||failures>0){
+                bool change=resumed||policy.DC!=Battery;
+                thermal.Retry();Apply(failures>0);
+                if(change)thermal.CheckAfterTransition();
+                failures=0;return;
+            }
             bool valid=sensor.Tick();
-            if(valid && policy.Step(sensor.Watts,sensor.Busy,sensor.Seconds)){
+            if(valid)thermal.Tick(policy,sensor.Watts,sensor.Busy,Math.Max(1,(int)Math.Round(sensor.Seconds)));
+            if(valid && policy.UpdateLive(thermal.Active,thermal.Temp,sensor.Watts,sensor.Busy,sensor.Seconds)){
                 Plan.Limits(Install.Id,policy);
                 if(Plan.Current()!=Install.Id){Exit();return;}
                 Plan.Activate(Install.Id);
-                Install.Log(String.Format("{0}  {1}  {2:F1} W  CPU {3:F0}%  {4}",Mode,policy.Index,sensor.Watts,sensor.Busy,policy.Limit));
+                Install.Log(String.Format("{0}  {1}  {2:F1} W  CPU {3:F0}%  {4}",Mode,policy.Wide?"并行":policy.Hot?"热点":"响应",sensor.Watts,sensor.Busy,policy.Limit));
             }
-            poll.Interval=policy.DC?(Visible||policy.Index>0?4000:8000):2000;
+            poll.Interval=policy.DC?(Visible||policy.Index>0||thermal.Temp>78?3000:8000):(policy.Host||thermal.Temp>84?1000:2000);
             RefreshView();failures=0;
         }catch(Exception e){
             Install.Log(e.Message);poll.Interval=5000;
@@ -187,7 +213,7 @@ internal sealed partial class PanelWindow:Form {
         }
     }
     void Exit(){
-        if(closed)return;closed=true;poll.Stop();tray.Visible=false;
+        if(closed)return;closed=true;poll.Stop();thermal.Stop();tray.Visible=false;
         foreach(var w in waits)w.Unregister(null);
         foreach(var e in events)e.Dispose();
         sensor.Dispose();tray.Dispose();poll.Dispose();Application.ExitThread();

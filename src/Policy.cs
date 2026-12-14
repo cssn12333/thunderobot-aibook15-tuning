@@ -26,7 +26,11 @@ internal sealed class Sample : IDisposable {
 internal struct Cap {
     public readonly int P,E;
     public Cap(int p,int e){P=p;E=e;}
-    public override string ToString(){return P==0?"按需睿频":String.Format("P / E 请求 {0} / {1} MHz",P,E);}
+    public override string ToString(){
+        if(P==0)return "按需睿频";
+        if(E==0)return String.Format("P 请求 {0} MHz，E 不限",P);
+        return String.Format("P / E 请求 {0} / {1} MHz",P,E);
+    }
 }
 internal sealed class Policy {
     // Index zero is the interactive state. Higher indices trade frequency for less package heat.
@@ -47,10 +51,51 @@ internal sealed class Policy {
         low=DC?14:Host?43:26;
         enter=DC?6:Host?11:3.5;
     }
-    public Cap Limit{get{return table[Index];}}
+    // With live power control, use EPP to tune parallelism without stacking the
+    // software-only fallback frequency steps on top of the package limit.
+    double parallelTime,serialTime;
+    public bool Wide {get;private set;}
+    public bool UpdateLive(bool active,int temp,double watts,double busy,double dt){
+        bool wasWide=Wide;
+        int oldIndex=Index;
+        bool heat=Hotspot(active?temp:0,busy,dt);
+        if(!active){
+            Wide=false;parallelTime=serialTime=0;
+            bool changed=Step(watts,busy,dt);
+            return changed||wasWide||heat;
+        }
+        parallelTime=busy>=62?parallelTime+dt:0;
+        serialTime=busy<46?serialTime+dt:0;
+        if(parallelTime>=4)Wide=true;
+        if(serialTime>=4)Wide=false;
+        Index=0;
+        return heat||wasWide!=Wide||oldIndex!=0;
+    }
+    double coolTime;
+    public bool Hot {get;private set;}
+    public bool Hotspot(int temp,double busy,double dt){
+        if(temp<=0){bool old=Hot; Hot=false;return old;}
+        if(!Hot && temp>=(DC?86:Host?93:89) && busy<47){
+            coolTime=0; Hot=true; return true;
+        }
+        if(!Hot)return false;
+        coolTime=(temp<(DC?73:Host?84:78) && busy<25 || busy>60)?coolTime+dt:0;
+        if(coolTime>=5){Hot=false;return true;}
+        return false;
+    }
+    public Cap Limit{
+        get{
+            Cap baseCap=table[Index];
+            if(Wide)baseCap=DC?new Cap(2500,1900):Host?new Cap(0,0):new Cap(4200,3300);
+            if(!Hot)return baseCap;
+            int max=DC?2600:Host?4000:3500;
+            return new Cap(baseCap.P==0?max:Math.Min(max,baseCap.P),baseCap.E);
+        }
+    }
     public int Preference(int index){
         if(DC)return index==0?78:62;
         if(Host)return index==0?30:26;
+        if(Wide && index!=0)return 49;
         return Index>0?55:52;
     }
     public bool Step(double watts,double busy,double dt){
