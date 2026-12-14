@@ -389,16 +389,16 @@ function Apply-AcMode {
     $isMax      = ($Override -eq 'maxperf')
     $isStockAgg = (-not $isMax) -and ($AcPref -eq 'stockfan_aggressive')
 
-    $wantFan = if ($isMax) { 'cool_performance' } elseif ($isStockAgg) { 'stock_geek' } else { $AcFanProfile }
+    $wantFan = if ($isMax) { 'cool_performance' } elseif ($isStockAgg) { 'stock_perf' } else { $AcFanProfile }
     $wantCpu = if ($isMax) { 'ac_max_perf' } elseif ($isStockAgg) { 'ac_aggressive_nolpe' } else { $CpuProfile }
-    $modeTag = if ($isMax) { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_StockFan_Aggressive' } else { 'AC_DesktopPerf' }
+    $modeTag = if ($isMax) { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_StockFan_QuietBurst' } else { 'AC_DesktopPerf' }
 
     $drvOk = Ensure-BoeDriverRunning
     try {
         if ($drvOk) {
             if ($isStockAgg) {
-                # 原厂风扇模式：强制重载 EC ROM 原厂 Geek 风扇曲线，不覆盖自定义表
-                & $script:FanScript -Action SetMode -Mode Geek -ForceReload | Out-Null
+                # 原厂安静风扇模式：强制重载 EC ROM 原厂 Performance 风扇曲线(1800起转/3600-4000封顶)，绝不覆盖自定义表
+                & $script:FanScript -Action SetMode -Mode Performance -ForceReload | Out-Null
             } else {
                 & $script:FanScript -Action Apply -Profile $wantFan | Out-Null
             }
@@ -413,7 +413,7 @@ function Apply-AcMode {
     $r = Sync-ProcessAffinity -Sets $Sets -OnAc $true -NoLpe:$isStockAgg
     Export-DaemonState -OnAc $true -ModeTag $modeTag -FanProf $wantFan -CpuProf $wantCpu -SyncResult $r
     if ($isStockAgg) {
-        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇=原厂Geek(ROM不覆盖) | CPU={2} | 全进程锁6P+8E={3}个(LP-E零负载)" -f $modeTag, $hzRes, $wantCpu, $r.EOnlyCount)
+        Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇=原厂Performance(ROM不覆盖,安静) | CPU={2}(空闲P核0%休眠) | 全进程锁6P+8E={3}个(LP-E零负载)" -f $modeTag, $hzRes, $wantCpu, $r.EOnlyCount)
     } else {
         Write-DaemonLog ("已切换 [{0}] | 刷新率={1} | 风扇={2} | CPU={3} | 前台解锁={4} | 后台驻LP-E={5}个(EcoQoS已还原)" -f $modeTag, $hzRes, $wantFan, $wantCpu, $r.Unlocked, @($r.LpeList).Count)
     }
@@ -542,9 +542,9 @@ try {
                 $sets = Get-OffloadSets
                 $isStockAgg = ($nowAc -and ($nowOv -ne 'maxperf') -and ($nowAcPref -eq 'stockfan_aggressive'))
                 $r = Sync-ProcessAffinity -Sets $sets -OnAc $nowAc -NoLpe:$isStockAgg
-                $wantFan = if (-not $nowAc) { $DcFanProfile } elseif ($nowOv -eq 'maxperf') { 'cool_performance' } elseif ($isStockAgg) { 'stock_geek' } else { $AcFanProfile }
+                $wantFan = if (-not $nowAc) { $DcFanProfile } elseif ($nowOv -eq 'maxperf') { 'cool_performance' } elseif ($isStockAgg) { 'stock_perf' } else { $AcFanProfile }
                 $wantCpu = if ($nowAc -and $nowOv -eq 'maxperf') { 'ac_max_perf' } elseif ($isStockAgg) { 'ac_aggressive_nolpe' } else { $CpuProfile }
-                $modeTag = if (-not $nowAc) { 'DC_H-EARtH' } elseif ($nowOv -eq 'maxperf') { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_StockFan_Aggressive' } else { 'AC_DesktopPerf' }
+                $modeTag = if (-not $nowAc) { 'DC_H-EARtH' } elseif ($nowOv -eq 'maxperf') { 'AC_MaxPerf' } elseif ($isStockAgg) { 'AC_StockFan_QuietBurst' } else { 'AC_DesktopPerf' }
                 # 防止离电开启节能模式/换屏后刷新率被 Windows 或核显自动压回 60Hz
                 if (-not $nowAc) {
                     $curHz = [AutoOptNative3]::GetPrimaryRefreshHz()
@@ -561,32 +561,32 @@ try {
                     Write-DaemonLog ("自动归队 ({0}): 新入LP-E={1}, 新锁6P+8E={2}, EcoQoS变更={3}, 解锁全核={4}" -f $modeTag, $r.MovedLpe, $r.MovedCompute, $r.EcoChanged, $r.Unlocked)
                 }
 
-                # 热重载 fan_profiles.json（仅在自定义风扇模式下自动刷新 EC；原厂风扇模式 stock_geek 不覆盖 EC 表）
+                # 热重载 fan_profiles.json（仅在自定义风扇模式下自动刷新 EC；原厂风扇模式 stock_perf 不覆盖 EC 表）
                 try {
                     $nowMtime = (Get-Item -LiteralPath $script:FanConfig).LastWriteTimeUtc
                     if ($nowMtime -ne $fanCfgMtime) {
                         $fanCfgMtime = $nowMtime
                         $expMap = Get-FanExpectMap
-                        if ($wantFan -ne 'stock_geek' -and (Ensure-BoeDriverRunning)) {
+                        if ($wantFan -ne 'stock_perf' -and (Ensure-BoeDriverRunning)) {
                             & $script:FanScript -Action Apply -Profile $wantFan | Out-Null
                             Write-DaemonLog "检测到 fan_profiles.json 更新，已热重载并刷新风扇曲线 $wantFan"
                         }
                     }
                 } catch {}
 
-                # 检测驱动与 EC 曲线自愈（原厂风扇模式 stock_geek 仅保活驱动，绝不覆盖原厂 ROM 风扇曲线）
+                # 检测驱动与 EC 曲线自愈（原厂风扇模式 stock_perf 仅保活驱动，绝不覆盖原厂 ROM 风扇曲线）
                 $curL0 = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, 2)
                 if ($curL0 -lt 0) {
                     if (Ensure-BoeDriverRunning) {
-                        if ($wantFan -eq 'stock_geek') {
-                            & $script:FanScript -Action SetMode -Mode Geek -ForceReload | Out-Null
-                            Write-DaemonLog "睡眠/驱动恢复后已恢复原厂 Geek 风扇策略"
+                        if ($wantFan -eq 'stock_perf') {
+                            & $script:FanScript -Action SetMode -Mode Performance -ForceReload | Out-Null
+                            Write-DaemonLog "睡眠/驱动恢复后已恢复原厂 Performance 安静风扇策略"
                         } else {
                             & $script:FanScript -Action Apply -Profile $wantFan | Out-Null
                             Write-DaemonLog "睡眠/驱动恢复后已自动补刷风扇曲线 $wantFan"
                         }
                     }
-                } elseif ($wantFan -ne 'stock_geek' -and $expMap.ContainsKey($wantFan)) {
+                } elseif ($wantFan -ne 'stock_perf' -and $expMap.ContainsKey($wantFan)) {
                     $curL9    = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, (9 * 13 + 2))
                     $curL1Up  = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, (1 * 13 + 3))
                     $curL8S0U = [AutoOptNative3]::GetHwPhysicalAddressByOffset($b800, 0, (8 * 13 + 6))
