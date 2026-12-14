@@ -1,0 +1,15 @@
+# Runtime state & logs (generated locally on each machine)
+*.log
+核心脚本/auto_daemon.log
+核心脚本/daemon_state.json
+核心脚本/cpu_opt_state.json
+核心脚本/ec_curve_v2_backup.json
+核心脚本/override_mode.txt
+核心脚本/ac_mode.txt
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
