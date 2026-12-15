@@ -53,23 +53,54 @@ internal sealed class Policy {
     }
     // With live power control, use EPP to tune parallelism without stacking the
     // software-only fallback frequency steps on top of the package limit.
-    double parallelTime,serialTime;
+    double parallelTime,serialTime,lightTime,workTime,cooldown;
     public bool Wide {get;private set;}
-    public bool UpdateLive(bool active,int temp,double watts,double busy,double dt){
+    public bool Economy {get;private set;}
+    // Preserve the tested all-core scheduling policy on AC. A zero runtime
+    // threshold delegates all positive runtime estimates to LongPolicy.
+    public int ShortUs {get{return Host||(!DC && Wide)?0:4500;}}
+    public int MinActive {get{return DC||Economy?0:15;}}
+    public int LongPolicy {get{return Host?2:DC && !Wide?4:5;}}
+    double WideThreshold {get{return DC?54:62;}}
+    double ReleaseThreshold {get{return DC?38:46;}}
+    // Budget and frequency requests must use the same sample, including at a boundary.
+    public bool NextWide(double busy,double dt){
+        if(busy>=WideThreshold && parallelTime+dt>=4)return true;
+        if(busy<ReleaseThreshold && serialTime+dt>=4)return false;
+        return Wide;
+    }
+    public string Label {get{return Hot?"局部控温":Wide||Index>0?"持续负载":Economy?"轻载节能":"按需响应";}}
+    public bool UpdateLive(bool active,int temp,double watts,double busy,double dt,double idle=0){
         bool wasWide=Wide;
+        bool prior=Economy;
         int oldIndex=Index;
         bool heat=Hotspot(active?temp:0,busy,dt);
         if(!active){
-            Wide=false;parallelTime=serialTime=0;
+            Economy=Wide=false;parallelTime=serialTime=lightTime=workTime=cooldown=0;
             bool changed=Step(watts,busy,dt);
-            return changed||wasWide||heat;
+            return changed||wasWide||prior||heat;
         }
-        parallelTime=busy>=62?parallelTime+dt:0;
-        serialTime=busy<46?serialTime+dt:0;
-        if(parallelTime>=4)Wide=true;
-        if(serialTime>=4)Wide=false;
+        Wide=NextWide(busy,dt);
+        parallelTime=busy>=WideThreshold?parallelTime+dt:0;
+        serialTime=busy<ReleaseThreshold?serialTime+dt:0;
+        // Keep the first interactive burst quick, even while reading. Never lower
+        // host performance merely because a compile runs without keyboard input.
+        if(!DC&&!Host){
+            cooldown=Math.Max(0,cooldown-dt);
+            // An interactive EPP can sustain ~25 W at only 8% busy. Requiring
+            // <20 W before allowing the economy EPP would lock that state out.
+            lightTime=busy<13 && watts>0 && watts<34 ? lightTime+dt : 0;
+            workTime=busy>=18 || (busy>=13 && watts>22) || watts>34 ? workTime+dt : 0;
+            if(Economy){
+                if(idle<5||Wide||Hot||busy>=35||workTime>=4||watts<0){
+                    Economy=false;cooldown=24;lightTime=0;
+                }
+            }else if(cooldown<=0 && idle>=35 && !Wide && !Hot && lightTime>=10){
+                Economy=true;workTime=0;
+            }
+        }
         Index=0;
-        return heat||wasWide!=Wide||oldIndex!=0;
+        return heat||wasWide!=Wide||oldIndex!=0||prior!=Economy;
     }
     double coolTime;
     public bool Hot {get;private set;}
@@ -79,24 +110,28 @@ internal sealed class Policy {
             coolTime=0; Hot=true; return true;
         }
         if(!Hot)return false;
-        coolTime=(temp<(DC?73:Host?84:78) && busy<25 || busy>60)?coolTime+dt:0;
-        if(coolTime>=5){Hot=false;return true;}
+        bool cool=!DC&&!Host ? temp<=74 || (temp<78 && busy<45) : temp<(DC?73:84) && busy<25;
+        coolTime=(cool || busy>60)?coolTime+dt:0;
+        if(coolTime>=(!DC&&!Host?4:5)){Hot=false;return true;}
         return false;
     }
     public Cap Limit{
         get{
             Cap baseCap=table[Index];
-            if(Wide)baseCap=DC?new Cap(2500,1900):Host?new Cap(0,0):new Cap(4200,3300);
+            if(Economy)baseCap=new Cap(4200,3100);
+            if(Wide)baseCap=DC?new Cap(2600,2000):Host?new Cap(0,0):new Cap(4200,3300);
             if(!Hot)return baseCap;
             int max=DC?2600:Host?4000:3500;
             return new Cap(baseCap.P==0?max:Math.Min(max,baseCap.P),baseCap.E);
         }
     }
     public int Preference(int index){
-        if(DC)return index==0?78:62;
+        if(DC)return Wide?(index==0?72:60):(index==0?78:62);
         if(Host)return index==0?30:26;
-        if(Wide && index!=0)return 49;
-        return Index>0?55:52;
+        if(Wide)return index==0?52:49;
+        if(Economy)return index==0?64:52;
+        if(Index>0)return 55;
+        return index==0?52:42;
     }
     public bool Step(double watts,double busy,double dt){
         int before=Index;

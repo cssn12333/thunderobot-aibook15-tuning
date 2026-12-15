@@ -5,24 +5,41 @@ using System;
 internal sealed class Heat {
     public readonly bool Host,DC;
     public int PL1,PL2;
-    int recovery,light,hot,stalled,seconds;
+    int recovery,light,hot,localHeat,stalled,seconds;
+    int assist,delay,previousTemp;
+    public bool Assisting {get{return assist>0;}}
     public Heat(bool host,bool dc) {
         Host=host&&!dc; DC=dc;
         Reset();
     }
-    void Reset(){ PL1=DC?18:Host?56:33;PL2=DC?28:Host?66:46;recovery=hot=light=seconds=0; }
+    void Reset(){ PL1=DC?18:Host?56:33;PL2=DC?28:Host?66:46;recovery=hot=localHeat=light=seconds=assist=0; }
     void Cut(int a,int b){
         // Re-observing a looser ceiling must not cancel an ongoing recovery.
         if(PL1>a || PL2>b)recovery=0;
         PL1=Math.Min(a,PL1);PL2=Math.Min(b,PL2);
     }
-    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step){
+    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,bool interacting=false){
+        bool steep=previousTemp>0 && temp>=76 && temp-previousTemp>=7;
+        previousTemp=temp;
         seconds+=step;
         bool chargingFans=fan1<3000 || fan2<3150;
-        bool easy=temp<=76 && (w<0?busy<18:w<(DC?12:Host?35:24));
+        bool easy=temp<=76 && cpuCase<65 && body<45 && wifi<55 && (w<0?busy<18:w<(DC?12:Host?35:24));
         light=easy?light+step:0;
         hot=temp>=96?hot+step:0;
+        localHeat=Host && temp>=93 && busy<47?localHeat+step:0;
         stalled=(temp>=83 && (fan1<1000||fan2<1000))?stalled+step:0;
+        // Refresh the short budget on demand instead of leaving it at 35 W
+        // throughout a session with a moderately busy desktop.
+        if(!DC && !Host){
+            delay=Math.Max(0,delay-step);
+            if(assist>0){
+                assist=Math.Max(0,assist-step);
+                if(!interacting || busy>=54 || steep || temp>=80 || cpuCase>=62 || wifi>=55 ||
+                    body>=45 || fan2>=3350 || fan1<1200 || fan2<1200 || w<0 || light>=4)assist=0;
+                if(assist==0){Cut(33,35);delay=18;}
+                else return;
+            }
+        }
         if(temp>=100 || cpuCase>=76 || wifi>=65 || body>=58 || stalled>=6){
             Cut(DC?15:24,DC?18:26);return;
         }
@@ -35,6 +52,10 @@ internal sealed class Heat {
         if(!Host){
             if(temp>=95||body>=51||cpuCase>=69){Cut(26,28);return;}
             if(temp>=90||fan2>3600||body>=47){Cut(30,32);return;}
+            if(interacting && delay==0 && seconds>=4 && PL1==33 && PL2<=35 && w>=32 && busy>=8 && busy<47 &&
+               temp<=72 && cpuCase<=58 && wifi<53 && body<44 && fan1>=1300 && fan2>=1300 && fan2<3200){
+                PL1=36;PL2=48;assist=8;return;
+            }
             if(temp>=84||w>34){Cut(33,35);}
             if(temp<=82 && fan2<3350 && cpuCase<=63 && body<45 && PL1<33){
                 recovery+=step;
@@ -42,6 +63,9 @@ internal sealed class Heat {
             }else if(temp>82)recovery=0;
             return;
         }
+        // A few busy cores reached 95 C even at a fixed 43 W in the test run.
+        // Allow the frequency cap to act first. Back off further if heat persists.
+        if(localHeat>=3){Cut(40,42);recovery=0;return;}
         if(temp>=98||hot>=5||fan2>=4580||body>=52||cpuCase>=72){
             Cut(42,43);return;
         }

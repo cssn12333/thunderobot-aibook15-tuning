@@ -4,16 +4,17 @@ using System.IO;
 using System.Windows.Forms;
 using System.Security.Cryptography;
 
-// Single owner. All operations run on the tray thread except emergency process teardown.
+// Single owner. All operations run on the control thread except emergency process teardown.
 internal sealed class Thermal {
     public bool Active{get;private set;}
+    public bool Assisting{get{return Active && curve!=null && curve.Assisting;}}
     public int Temp,Case,Wifi,Body,F1,F2,A,B;
     public string Reason="等待驱动";
     int originalMode,lastChange,row,attempt,tries;
     byte[] baseline,applied;
     int[] stock;
     Heat curve;
-    bool dc,disabled;
+    bool dc,disabled,driverPending;
     // A power transition can be followed by a delayed firmware reload. Check once,
     // only after a supply change/resume, and only accept a matching factory state.
     Stopwatch transition;
@@ -50,12 +51,15 @@ internal sealed class Thermal {
         if(Temp<10||Temp>110||Case<5||Case>105||Body<5||Body>90||Wifi<5||Wifi>100||F1>6500||F2>6500)
             throw new Exception("传感器读数异常");
     }
-    void SetBudget(){
-        int x=curve.PL1,y=curve.PL2;
-        if(dc){
-            x=Math.Min(x,(stock[0]-32768)/8);
-            y=Math.Min(y,(stock[1]-32768)/8);
-        }
+    const int ParallelPeak=24;
+    int Target1 {get{return dc?Math.Min(curve.PL1,(stock[0]-32768)/8):curve.PL1;}}
+    int Target2(bool wide){
+        if(!dc)return curve.PL2;
+        int allowed=Math.Min(curve.PL2,(stock[1]-32768)/8);
+        return wide?Math.Min(ParallelPeak,allowed):allowed;
+    }
+    void SetBudget(bool wide=false){
+        int x=Target1,y=Target2(wide);
         if(x==A&&y==B)return;
         if(dc!=OnBattery())throw new Exception("电源正在切换");
         Device.SetLimits(x,y);A=x;B=y;
@@ -70,9 +74,36 @@ internal sealed class Thermal {
         }catch(Exception ex){Install.Log("未接管 "+ex.Message);}
     }
     public void Retry(){disabled=false;attempt=tries=0;}
+    // Never start a vendor application or repeatedly restart a stopped service.
+    // If the OEM driver returns, only resume our exact values or an OEM baseline.
+    void DriverReturned(Policy p){
+        try{
+            Device.Verify();
+            int mode=Device.Mode();
+            byte[] table=Device.ReadTable();
+            int[] pl=Device.Limits();
+            if(p.DC!=OnBattery())return;
+            bool own=applied!=null && curve!=null && baseline!=null && stock!=null &&
+                mode==originalMode && Device.Same(table,applied) &&
+                pl[0]==32768+A*8 && pl[1]==32768+B*8;
+            bool factory=mode==0 && Device.Same(table,Device.Factory) &&
+                pl[0]==32768+360 && pl[1]==32768+480;
+            bool quiet=p.DC && mode==3 && !Known(table) && GoodTable(table) &&
+                pl[0]>=32768+15*8 && pl[0]<=32768+25*8;
+            driverPending=false;
+            if(Device.MaxFan() || !(own || factory || quiet)){
+                disabled=true;Reason="外部控制已接管";Install.Log(Reason);return;
+            }
+            if(own)Active=true;
+            attempt=tries=0;Install.Log("原厂驱动已恢复，重新校验调度");
+            Start(p);
+        }catch(Device.DriverUnavailable){driverPending=true;tries=Math.Min(3,tries+1);}
+        catch(Exception ex){driverPending=false;Fail(ex);}
+    }
     public void Start(Policy p) {
         lock(this){
             if(disabled)return;
+            if(driverPending){DriverReturned(p);return;}
             try{
                 dc=p.DC;
                 Device.Verify();Sense();
@@ -116,11 +147,20 @@ internal sealed class Thermal {
         Reason=e.Message;
         Install.Log("硬件暂停  "+Reason);
         Stop();
+        if(e is Device.DriverUnavailable){
+            driverPending=true;Reason="等待 BOE 驱动恢复";attempt=tries=0;transition=null;return;
+        }
         if(++tries>=3)disabled=true;
     }
-    public void Tick(Policy p,double watts,double busy,int step){
+    public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false){
+        int step=Math.Max(1,(int)Math.Round(dt));
         lock(this){
             if(disabled)return;
+            if(driverPending){
+                attempt+=step;
+                if(attempt>=(tries>=2?60:15)){attempt=0;DriverReturned(p);}
+                return;
+            }
             if(transition!=null && transition.ElapsedMilliseconds>=3200){
                 try{Recheck(p);}catch(Exception ex){Fail(ex);}
                 if(!Active)return;
@@ -134,8 +174,9 @@ internal sealed class Thermal {
                     Stop(); Reason="原厂模式接管";disabled=true;return;
                 }
                 lastChange+=step;
-                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step);
-                if(lastChange>=10 || curve.PL1!=A || curve.PL2!=B){
+                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting);
+                bool wide=p.NextWide(busy,dt);
+                if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
                     lastChange=0;
                     var cur=Device.Limits();
                     if(!Device.CheckRow(applied,row) || cur[0]!=32768+A*8||cur[1]!=32768+B*8){
@@ -144,7 +185,7 @@ internal sealed class Thermal {
                     }
                     row=(row+3)%10;
                 }
-                SetBudget();
+                SetBudget(wide);
             }catch(Exception ex){Fail(ex);}
         }
     }

@@ -11,6 +11,7 @@ namespace System.Windows.Forms {
 }
 static class Install { public static void Log(string s){} }
 static class Device {
+    public sealed class DriverUnavailable : System.IO.IOException {}
     public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DC=Table(23),Quiet=Table(24),Other=Table(25);
     static byte[] Table(byte id){
         var b=new byte[130];
@@ -18,11 +19,12 @@ static class Device {
         return b;
     }
     public static int mode;
-    public static bool force,locked;
+    public static bool force,locked,offline;
+    public static int probes;
     static byte[] current=Factory;
     static int[] limits=new[]{32768+360,32768+480};
     public static void Verify(){}
-    public static int Mode(){return mode;}
+    public static int Mode(){probes++;if(offline)throw new DriverUnavailable();return mode;}
     public static bool MaxFan(){return force;}
     public static int Temp(int i){return i==0?64:37;}
     public static int Fan(int i){return 2000;}
@@ -48,8 +50,22 @@ class TransitionTests {
         var ac=new Policy(false,false);var dc=new Policy(true,true);var host=new Policy(true,false);
         var t=new Thermal();
         t.Start(host);Check(Device.Is(Device.Desk,56,66),"cold host");
+        Battery(true);t.Start(new Policy(true,true));
+        Check(Device.Is(Device.DC,18,28),"battery overrides the host choice");
+        Battery(false);t.Start(host);
+        Check(Device.Is(Device.Desk,56,66),"replug resumes the host choice");
+        t.Start(ac);
+        Battery(true);t.Start(new Policy(false,true));
+        Check(Device.Is(Device.DC,18,28),"battery overrides the daily choice");
+        Battery(false);t.Start(ac);
+        Check(Device.Is(Device.Day,33,46),"replug resumes the daily choice");
+        t.Start(host);
         Battery(true);t.Start(dc);t.CheckAfterTransition();
         Check(Device.Is(Device.DC,18,28),"unplug before OEM reload");
+        t.Tick(dc,19,68,5);dc.UpdateLive(true,64,19,68,5);
+        Check(dc.Wide && Device.Is(Device.DC,18,24),"battery wide cap in same sample");
+        t.Tick(dc,10,12,5);dc.UpdateLive(true,64,10,12,5);
+        Check(!dc.Wide && Device.Is(Device.DC,18,28),"battery burst restored on serial work");
         Device.mode=3;Device.SetTable(Device.Quiet);Device.SetLimits(20,45);
         Thread.Sleep(3300);t.Tick(dc,14,20,4);
         Check(t.Active && Device.Is(Device.DC,18,28),"delayed quiet curve");
@@ -60,6 +76,11 @@ class TransitionTests {
         Thread.Sleep(3300);t.Tick(ac,23,20,4);
         Check(t.Active && Device.Is(Device.Day,33,46),"replug before balance arrives");
         t.Stop();Check(Device.Is(Device.Factory,45,60),"original AC power and fan");
+        t.Start(ac);t.Tick(ac,35,24,2,false);t.Tick(ac,32,24,2,true);
+        Check(t.Active && Device.Is(Device.Day,36,48),"responsive budget reaches hardware adapter");
+        t.Tick(ac,34,75,1,true);
+        Check(t.Active && Device.Is(Device.Day,33,35),"parallel load releases temporary interactive budget");
+        t.Stop();Check(Device.Is(Device.Factory,45,60),"restore after dynamic interactive budget");
         t.Start(ac);Device.SetTable(Device.Other);Device.SetLimits(29,42);t.Tick(ac,33,30,11);
         Check(!t.Active && Device.Is(Device.Other,29,42),"external tool wins");
         Device.SetTable(Device.Factory);Device.SetLimits(45,60);t.Retry();t.Start(ac);
@@ -69,8 +90,27 @@ class TransitionTests {
         Check(!t.Active && Device.Same(Device.ReadTable(),Device.Factory),"fan restored even if PL locked");
         Device.SetLimits(45,60);t.Retry();t.Start(ac);Battery(true);Device.SetLimits(16,19);t.Start(dc);
         Check(t.Active && Device.Is(Device.DC,16,19),"retain tighter battery limits");
+        t.Tick(dc,17,70,5);dc.UpdateLive(true,64,17,70,5);
+        Check(t.Active && Device.Is(Device.DC,16,19),"lower OEM limit wins in parallel work");
         t.Stop();Check(Device.Is(Device.Factory,16,19),"restore tighter battery limits");
         Device.SetLimits(13,17);t.Start(dc);
         Check(!t.Active && Device.Is(Device.Factory,13,17),"very low factory power is untouched");
+        Battery(false);Device.SetLimits(45,60);t.Retry();t.Start(ac);
+        Device.offline=true;t.Tick(ac,16,8,2);
+        Check(!t.Active && Device.Is(Device.Day,33,46),"missing driver suspends control without changing limits");
+        t.Tick(ac,16,8,15);t.Tick(ac,16,8,15);
+        int probes=Device.probes;
+        for(int j=0;j<29;j++)t.Tick(ac,16,8,2);
+        Check(Device.probes==probes,"offline driver is checked at low rate");
+        Device.offline=false;t.Tick(ac,16,8,2);
+        Check(t.Active && Device.Is(Device.Day,33,46),"resume owned daily values after driver comes back");
+        t.Stop();Check(Device.Is(Device.Factory,45,60),"driver recovery preserves factory restore");
+        Device.offline=true;t.Start(ac);
+        Device.offline=false;t.Tick(ac,16,8,15);
+        Check(t.Active && Device.Is(Device.Day,33,46),"driver arriving after application startup");
+        Device.offline=true;t.Tick(ac,16,8,2);
+        Device.offline=false;Device.SetLimits(31,35);
+        t.Tick(ac,16,8,15);t.Tick(ac,16,8,75);
+        Check(!t.Active && Device.Is(Device.Day,31,35),"intervening external limits win after driver outage");
     }
 }

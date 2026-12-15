@@ -61,19 +61,18 @@ internal static class Plan {
         uint val;
         Check(dc?PowerReadDCValueIndex(Z,ref g,ref sub,ref key,out val):PowerReadACValueIndex(Z,ref g,ref sub,ref key,out val));return val;
     }
-    static void Set(Guid g,bool dc,Guid sub,Guid key,int value){
-        if(Read(g,dc,sub,key)==value)return;
+    static bool Set(Guid g,bool dc,Guid sub,Guid key,int value){
+        if(Read(g,dc,sub,key)==value)return false;
         Check(dc?PowerWriteDCValueIndex(Z,ref g,ref sub,ref key,(uint)value):PowerWriteACValueIndex(Z,ref g,ref sub,ref key,(uint)value));
         if(Read(g,dc,sub,key)!=value)throw new Exception("回读失败 "+key);
+        return true;
     }
     static void Both(Guid g,Guid sub,string key,int ac,int dc){
         Set(g,false,sub,new Guid(key),ac);Set(g,true,sub,new Guid(key),dc);
     }
     public static void Configure(Guid g,bool host){
-        Both(g,CPU,"93b8b6dc-0698-4d1c-9ee4-0644e900c85d",host?2:5,5); // host prefers P, never hard-pin
-        Both(g,CPU,"bae08b81-2d5e-4688-ad6a-13243356654b",2,5); // prefer fast cores on short AC work
+        Both(g,CPU,"bae08b81-2d5e-4688-ad6a-13243356654b",2,2);
         Both(g,CPU,"be337238-0d82-4146-a960-4f3749d470c7",2,2);
-        Both(g,CPU,"0cc5b647-c1df-4637-891a-dec35c318583",15,0);
         Both(g,CPU,"0cc5b647-c1df-4637-891a-dec35c318584",0,0);
         Both(g,CPU,"60fbe21b-efd9-49f2-b066-8674d8e9f423",host?0:1,1);
         Both(g,PCI,"ee12f906-d277-404b-b6da-e5fa1a576df5",host?0:1,2);
@@ -82,12 +81,16 @@ internal static class Plan {
         Set(g,true,Saver,new Guid("13d09884-f74e-474a-a852-b6bde8ad03a8"),100);
         Set(g,true,Saver,new Guid("e69653ca-cf7f-4f05-aa73-cb833fa90ad4"),100);
     }
-    public static void Limits(Guid g,Policy state){
+    public static bool Limits(Guid g,Policy state){
         Cap cap=state.Limit;
+        bool changed=Set(g,state.DC,CPU,new Guid("93b8b6dc-0698-4d1c-9ee4-0644e900c85d"),state.LongPolicy);
+        changed|=Set(g,state.DC,CPU,new Guid("d92998c2-6a48-49ca-85d4-8cceec294570"),state.ShortUs);
+        changed|=Set(g,state.DC,CPU,new Guid("0cc5b647-c1df-4637-891a-dec35c318583"),state.MinActive);
         for(int i=0;i<3;i++){
-            Set(g,state.DC,CPU,Max[i],i==0?cap.E:cap.P);
-            Set(g,state.DC,CPU,Epp[i],state.Preference(i));
+            changed|=Set(g,state.DC,CPU,Max[i],i==0?cap.E:cap.P);
+            changed|=Set(g,state.DC,CPU,Epp[i],state.Preference(i));
         }
+        return changed;
     }
     public static string Summary(Guid g,bool dc) {
         return String.Format("EPP {0} / {1} / {2}    MHz {3} / {4} / {5}",

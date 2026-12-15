@@ -14,5 +14,7 @@ desktop.ini
 *.tmp
 *.bak
 
-# Locally compiled tray application
+# Local build and shortcut assets
 /Aibook.exe
+/icons/daily.ico
+/icons/host.ico

@@ -28,8 +28,11 @@ internal static class Device {
         }
         Verified=true;
     }
+    public sealed class DriverUnavailable : IOException {
+        public DriverUnavailable():base("BOE 驱动未就绪"){}
+    }
     static int R(ulong addr,int off){
-        int x=ReadByteAt(addr,0,(byte)off);if(x<0||x>255)throw new IOException("BOE 驱动未就绪");
+        int x=ReadByteAt(addr,0,(byte)off);if(x<0||x>255)throw new DriverUnavailable();
         return x;
     }
     static void W(ulong addr,int off,int x){
