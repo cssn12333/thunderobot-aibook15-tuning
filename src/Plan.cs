@@ -81,10 +81,14 @@ internal static class Plan {
         Set(g,true,Saver,new Guid("13d09884-f74e-474a-a852-b6bde8ad03a8"),100);
         Set(g,true,Saver,new Guid("e69653ca-cf7f-4f05-aa73-cb833fa90ad4"),100);
     }
+    static readonly Guid Smt=new Guid("b28a6829-c5f7-444e-8f61-10e24e85c532");
+    static readonly Guid LongThreads=new Guid("93b8b6dc-0698-4d1c-9ee4-0644e900c85d");
+    static readonly Guid ShortTime=new Guid("d92998c2-6a48-49ca-85d4-8cceec294570");
     public static bool Limits(Guid g,Policy state){
         Cap cap=state.Limit;
-        bool changed=Set(g,state.DC,CPU,new Guid("93b8b6dc-0698-4d1c-9ee4-0644e900c85d"),state.LongPolicy);
-        changed|=Set(g,state.DC,CPU,new Guid("d92998c2-6a48-49ca-85d4-8cceec294570"),state.ShortUs);
+        bool changed=Set(g,state.DC,CPU,LongThreads,state.LongPolicy);
+        changed|=Set(g,state.DC,CPU,ShortTime,state.ShortUs);
+        if(!state.DC)changed|=Set(g,false,CPU,Smt,state.SmtPolicy);
         changed|=Set(g,state.DC,CPU,new Guid("0cc5b647-c1df-4637-891a-dec35c318583"),state.MinActive);
         for(int i=0;i<3;i++){
             changed|=Set(g,state.DC,CPU,Max[i],i==0?cap.E:cap.P);
@@ -93,8 +97,8 @@ internal static class Plan {
         return changed;
     }
     public static string Summary(Guid g,bool dc) {
-        return String.Format("EPP {0} / {1} / {2}    MHz {3} / {4} / {5}",
+        return String.Format("EPP {0} / {1} / {2}    MHz {3} / {4} / {5}    长线程 {6}  短阈值 {7} us  SMT {8}",
             Read(g,dc,CPU,Epp[0]),Read(g,dc,CPU,Epp[1]),Read(g,dc,CPU,Epp[2]),
-            Read(g,dc,CPU,Max[0]),Read(g,dc,CPU,Max[1]),Read(g,dc,CPU,Max[2]));
+            Read(g,dc,CPU,Max[0]),Read(g,dc,CPU,Max[1]),Read(g,dc,CPU,Max[2]),Read(g,dc,CPU,LongThreads),Read(g,dc,CPU,ShortTime),Read(g,dc,CPU,Smt));
     }
 }

@@ -12,7 +12,7 @@ internal sealed class Heat {
         Host=host&&!dc; DC=dc;
         Reset();
     }
-    void Reset(){ PL1=DC?18:Host?HostLimit:33;PL2=DC?28:Host?HostPeak:46;recovery=light=seconds=assist=0; }
+    void Reset(){ Reason="";PL1=DC?18:Host?HostLimit:33;PL2=DC?28:Host?HostPeak:46;recovery=light=seconds=assist=0; }
     void Cut(int a,int b){
         // Re-observing a looser ceiling must not cancel an ongoing recovery.
         if(PL1>a || PL2>b)recovery=0;
@@ -73,7 +73,10 @@ internal sealed class Heat {
     public void CheckAdapter(bool discharging,int secondsOnAC){
         if(Host)auxDrain=discharging?Math.Min(30,auxDrain+secondsOnAC):0;
     }
-    void Protect(int sustained,int peak,int cooldown){
+    public string Reason {get;private set;}
+    public int HoldSeconds {get{return hold;}}
+    void Protect(int sustained,int peak,int cooldown,string why){
+        if(PL1>=sustained || PL2>peak || String.IsNullOrEmpty(Reason))Reason=why;
         Cut(sustained,peak);
         hold=Math.Max(hold,cooldown);
         recovery=0;
@@ -87,25 +90,25 @@ internal sealed class Heat {
             (w<0?busy<18:w<36) && busy<40 && auxDrain==0 && slower>=1200;
         light=idle?Math.Min(5,light+step):0;
         // These independent faults may only tighten the thermal decision.
-        if(auxDrain>=3)Protect(40,42,30);
+        if(auxDrain>=3)Protect(40,42,30,"插电时电池放电");
         if(slower<1200){
-            if(temp>=83)Protect(24,26,16);
-            else Protect(42,45,16);
+            if(temp>=83)Protect(24,26,16,"风扇转速过低");
+            else Protect(42,45,16,"风扇转速过低");
         }
-        if(poorAir>=8)Protect(40,42,12);
-        if(body>=58 || cpuCase>=76 || wifi>=65)Protect(24,26,24);
-        else if(body>=52 || cpuCase>=72 || wifi>=60)Protect(42,43,20);
-        else if(body>=49 || cpuCase>=69 || wifi>=57)Protect(46,46,12);
+        if(poorAir>=8)Protect(40,42,12,"高温时风扇升速不足");
+        if(body>=58 || cpuCase>=76 || wifi>=65)Protect(24,26,24,body>=58?"CHIS 温度":cpuCase>=76?"CPUS 温度":"WLAS 温度");
+        else if(body>=52 || cpuCase>=72 || wifi>=60)Protect(42,43,20,body>=52?"CHIS 温度":cpuCase>=72?"CPUS 温度":"WLAS 温度");
+        else if(body>=49 || cpuCase>=69 || wifi>=57)Protect(46,46,12,body>=49?"CHIS 温度":cpuCase>=69?"CPUS 温度":"WLAS 温度");
 
         // On first contact lower both windows, then follow sustained heat
         // in small steps. Never wait for a fan to catch up at the trip point.
         if(temp>=BackoffAt){
             over=over==0?1:Math.Min(12,over+Math.Max(1,step));
-            if(temp>=105)Protect(24,26,24);
-            else if(temp>=104 || over>=12)Protect(over>=12?32:42,over>=12?33:43,8);
+            if(temp>=105)Protect(24,26,24,"CPU 紧急高温");
+            else if(temp>=104 || over>=12)Protect(over>=12?32:42,over>=12?33:43,8,"CPU 持续高温");
             else {
                 int target=Math.Min(temp>=103?54:60,Math.Max(40,PL1-(temp>=103?4:2)));
-                Protect(target,target,2);
+                Protect(target,target,2,"CPU 温度");
             }
             return;
         }
@@ -118,5 +121,6 @@ internal sealed class Heat {
         recovery=0;
         PL1=Math.Min(HostLimit,PL1+(temp>=94?1:temp>=86?2:4));
         PL2=Math.Max(PL2,Math.Min(HostPeak,PL1+(temp>=99?0:temp>=94?2:5)));
+        if(PL1==HostLimit && PL2==HostPeak)Reason="";
     }
 }

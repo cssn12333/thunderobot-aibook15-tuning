@@ -38,14 +38,16 @@ internal sealed class Policy {
     static readonly Cap[] Desk={new Cap(0,0),new Cap(4000,3200),new Cap(3600,2900),new Cap(3300,2700),new Cap(3000,2400)};
     static readonly Cap[] Battery={new Cap(3400,2200),new Cap(2500,1900),new Cap(2000,1600),new Cap(1800,1400)};
     public readonly bool Host,DC;
+    public bool Game {get;private set;}
+    public void SwitchGame(bool game){Game=Host && game;}
     public int Index{get;private set;}
     readonly Cap[] table;
     readonly double top,low,enter;
     double over,under,light,age,avg=-1;
     int lastHot;
     double hold;
-    public Policy(bool host,bool dc) {
-        DC=dc;Host=host&&!dc;
+    public Policy(bool host,bool dc,bool game=false) {
+        DC=dc;Host=host&&!dc;SwitchGame(game);
         table=DC?Battery:Host?Desk:Day;
         top=DC?21:Host?54:34.5;
         low=DC?14:Host?43:26;
@@ -56,11 +58,12 @@ internal sealed class Policy {
     double parallelTime,serialTime,lightTime,workTime,cooldown;
     public bool Wide {get;private set;}
     public bool Economy {get;private set;}
-    // Preserve the tested all-core scheduling policy on AC. A zero runtime
+    // Let Windows distribute sustained compute work by QoS. A zero runtime
     // threshold delegates all positive runtime estimates to LongPolicy.
-    public int ShortUs {get{return Host||(!DC && Wide)?0:4500;}}
+    public int ShortUs {get{return Game||(!DC && !Host && Wide)?0:4500;}}
     public int MinActive {get{return DC||Economy?0:15;}}
-    public int LongPolicy {get{return Host?2:DC && !Wide?4:5;}}
+    public int LongPolicy {get{return Game?2:DC && !Wide?4:5;}}
+    public int SmtPolicy {get{return Host && !Game?2:0;}}
     double WideThreshold {get{return DC?54:62;}}
     double ReleaseThreshold {get{return DC?38:46;}}
     // Budget and frequency requests must use the same sample, including at a boundary.
@@ -70,6 +73,12 @@ internal sealed class Policy {
         return Wide;
     }
     public string Label {get{return Hot?"局部控温":Wide||Index>0?"持续负载":Economy?"轻载节能":"按需响应";}}
+    // Use the same dwell time whether input or a periodic sample ends reading mode.
+    public bool EndEconomy(){
+        if(!Economy || DC || Host)return false;
+        Economy=false;cooldown=24;lightTime=workTime=0;
+        return true;
+    }
     public bool UpdateLive(bool active,int temp,double watts,double busy,double dt,double idle=0){
         bool wasWide=Wide;
         bool prior=Economy;
@@ -93,7 +102,7 @@ internal sealed class Policy {
             workTime=busy>=18 || (busy>=13 && watts>22) || watts>34 ? workTime+dt : 0;
             if(Economy){
                 if(idle<5||Wide||Hot||busy>=35||workTime>=4||watts<0){
-                    Economy=false;cooldown=24;lightTime=0;
+                    EndEconomy();
                 }
             }else if(cooldown<=0 && idle>=35 && !Wide && !Hot && lightTime>=10){
                 Economy=true;workTime=0;
@@ -130,11 +139,13 @@ internal sealed class Policy {
     }
     public int Preference(int index){
         if(DC)return Wide?(index==0?72:60):(index==0?78:62);
-        if(Host)return index==0?30:26;
-        if(Wide)return index==0?52:49;
+        if(Game)return index==0?24:8;
+        if(Host)return 20;
+        if(Wide)return index==0?46:49;
         if(Economy)return index==0?64:52;
         if(Index>0)return 55;
-        return index==0?52:42;
+        // The AC pulse tests use this value only outside sustained work and reading.
+        return index==0?50:42;
     }
     public bool Step(double watts,double busy,double dt){
         int before=Index;

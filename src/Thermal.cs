@@ -10,12 +10,23 @@ internal sealed class Thermal {
     public bool Assisting{get{return Active && curve!=null && curve.Assisting;}}
     public int Temp,Case,Wifi,Body,F1,F2,A,B;
     public string Reason="等待驱动";
-    int originalMode,lastChange,row,attempt,tries,leadSeconds,airHold;
+    int originalMode,lastChange,row,attempt,tries,leadSeconds,airHold,computeHold,partialSeconds;
     byte[] baseline,applied;
     int[] stock;
     Heat curve;
     bool dc,disabled,driverPending;
-    Stopwatch lastRepair;
+    Stopwatch lastRepair,preAir;
+    // Optional 22 s head start before launching a job. A repeated click does
+    // not extend it. All writes still go through HostAir and its owner checks.
+    public bool RequestAir(){
+        lock(this){
+            if(!Active || dc || disabled || driverPending || transition!=null || curve==null ||
+                !curve.Host || !Device.HostTable(applied) || OnBattery())return false;
+            if(preAir!=null && preAir.ElapsedMilliseconds<22000)return false;
+            preAir=Stopwatch.StartNew();
+            return true;
+        }
+    }
     bool repairedOnDC;
     // This process can leave its own DC limits in place when sleeping. Only
     // reclaim them with the expected full table, both limits and timing intact.
@@ -40,7 +51,7 @@ internal sealed class Thermal {
     // A power transition can be followed by a delayed firmware reload. Check once,
     // only after a supply change/resume, and only accept a matching factory state.
     Stopwatch transition;
-    public void CheckAfterTransition(){transition=Stopwatch.StartNew();}
+    public void CheckAfterTransition(){preAir=null;transition=Stopwatch.StartNew();}
     void Recheck(Policy p){
         transition=null;
         if(p.DC!=OnBattery() || disabled)return;
@@ -86,7 +97,7 @@ internal sealed class Thermal {
         if(x==A&&y==B)return;
         if(dc!=OnBattery())throw new Exception("电源正在切换");
         Device.SetLimits(x,y);A=x;B=y;
-        Install.Log(String.Format("PL {0}/{1} W  CPU {2} C  CPUS {3} C  RPM {4}/{5}  CHIS {6} C  WLAS {7} C",A,B,Temp,Case,F1,F2,Body,Wifi));
+        Install.Log(String.Format("PL {0}/{1} W  CPU {2} C  CPUS {3} C  RPM {4}/{5}  CHIS {6} C  WLAS {7} C{8}",A,B,Temp,Case,F1,F2,Body,Wifi,String.IsNullOrEmpty(curve.Reason)?"":"  "+LimitNote));
     }
     public static void Recover(){
         try{
@@ -171,11 +182,11 @@ internal sealed class Thermal {
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,0,0,0);
                 airHold=p.Host && Temp>Heat.FanAbove?8:0;
                 byte[] next=dc?Device.DC:p.Host?(airHold>0?Device.DeskHot:Device.Desk):Device.Day;
-                Active=true; A=B=0;row=leadSeconds=0;
+                Active=true; A=B=0;row=leadSeconds=computeHold=partialSeconds=0;preAir=null;
                 if(!p.Host || (Target1*8+32768<=cur[0] && Target2(false)*8+32768<=cur[1]))SetBudget();
                 Device.SetTable(next);applied=next;
                 SetBudget();Reason="";tries=attempt=lastChange=0;
-                Install.Log("EC 130 字节回读通过  "+(dc?"DC":p.Host?"主机":"日用"));
+                Install.Log("EC 130 字节回读通过  "+(dc?"DC":p.Game?"游戏":p.Host?"多核":"日用"));
             }catch(Exception ex){Fail(ex);}
         }
     }
@@ -188,25 +199,59 @@ internal sealed class Thermal {
         }
         if(++tries>=3)disabled=true;
     }
-    void HostAir(double watts,double busy,int step){
+    // A single failed byte comparison should not disable the controller
+    // for the rest of a session. Re-read only. Never repair an unknown state.
+    bool ConfirmOwner(){
+        if(dc!=OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return false;
+        int[] pl=Device.Limits();
+        if(pl[0]!=32768+8*A || pl[1]!=32768+8*B || !Device.Same(Device.ReadTable(),applied))return false;
+        return dc==OnBattery() && Device.Mode()==originalMode && !Device.MaxFan();
+    }
+    // A shortcut can arrive before the periodic ownership check. Re-read the
+    // entire pair and table. Preserve heat history on an exact match, and
+    // release only our own settings before the normal guarded startup path.
+    public bool CheckSelection(){
+        lock(this){
+            if(!Active)return false;
+            try{
+                if(ConfirmOwner() || ConfirmOwner())return true;
+                Install.Log("手动切档时检测到硬件状态变化，重新核验");
+                Stop();Reason="供电、功耗或风扇状态已改变";
+            }catch(Exception ex){Fail(ex);}
+            return false;
+        }
+    }
+    void HostAir(bool game,double watts,double busy,int step){
         if(dc || disabled || !Active || transition!=null || !Device.HostTable(applied))return;
-        if((busy>=60 && watts>=42) || (busy>=80 && watts>=30))leadSeconds=14;
+        bool parallel=(busy>=60 && watts>=42) || (busy>=80 && watts>=30);
+        // Games can saturate the package without occupying most threads. Ignore
+        // isolated launch spikes and require two consecutive powered samples.
+        bool partial=game && ((busy>=10 && watts>=40) || (busy>=5 && watts>=47) || (Temp>=86 && watts>=36));
+        partialSeconds=partial?Math.Min(2,partialSeconds+1):0;
+        if(!game && busy>=70 && watts>=46)computeHold=8;
+        else computeHold=Math.Max(0,computeHold-step);
+        if(parallel || partialSeconds==2)leadSeconds=14;
         else leadSeconds=Math.Max(0,leadSeconds-step);
         bool hot=Device.Same(applied,Device.DeskHot);
         airHold=Temp>Heat.FanAbove?8:Math.Max(0,airHold-step);
-        bool max=airHold>0 || (hot && Temp>93);
-        bool lead=leadSeconds>0 || ((hot || Device.Same(applied,Device.DeskLoad)) && (Temp>=86 || busy>=48));
-        byte[] next=max?Device.DeskHot:lead?Device.DeskLoad:Device.Desk;
+        // If the package cooled because of an auxiliary trip, keep the existing
+        // hot airflow until the board cools, provided parallel work continues.
+        bool boardWarm=Case>=65 || Body>=47 || Wifi>=55;
+        bool max=airHold>0 || (hot && (Temp>93 || (boardWarm && busy>=48)));
+        bool lead=leadSeconds>0 || ((hot || Device.Same(applied,Device.DeskLoad) || Device.Same(applied,Device.DeskCompute)) && (Temp>=86 || busy>=48));
+        if(preAir!=null && preAir.ElapsedMilliseconds>=22000)preAir=null;
+        bool early=preAir!=null || computeHold>0;
+        byte[] next=max?Device.DeskHot:early?Device.DeskCompute:lead?Device.DeskLoad:Device.Desk;
         if(Device.Same(applied,next))return;
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
         int[] pl=Device.Limits();
         if(pl[0]!=32768+8*A || pl[1]!=32768+8*B || !Device.Same(Device.ReadTable(),applied)){
-            Stop(); Reason="外部控制已接管"; disabled=true;return;
+            if(!ConfirmOwner()){Stop();Reason="风扇切档前检测到外部控制";disabled=true;return;}
         }
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
         Device.SetTable(next);
         applied=next;row=0;
-        Install.Log(max?"主机高温双风扇目标 5300 RPM":lead?"主机并行负载提前升速":"主机风扇恢复常规曲线");
+        Install.Log(max?"高温双风扇目标 5300 RPM":preAir!=null?"手动提前散热 4700 / 4800 RPM":computeHold>0?"多核预升速 4700 / 4800 RPM":lead?"性能档按负载预升速":"恢复常规风扇曲线");
     }
     public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));
@@ -239,17 +284,21 @@ internal sealed class Thermal {
                     var cur=Device.Limits();
                     if(!Device.CheckRow(applied,row) || cur[0]!=32768+A*8||cur[1]!=32768+B*8){
                         if(transition!=null)return;
-                        Stop(); Reason="外部控制已接管"; disabled=true; return;
+                        if(!ConfirmOwner()){
+                            Stop(); Reason="功耗墙或风扇表已由外部接管";disabled=true;return;
+                        }
+                        Install.Log("单次回读不一致，已复核当前曲线和功耗");
                     }
                     row=(row+3)%10;
                 }
                 SetBudget(wide);
-                if(p.Host)HostAir(watts,busy,step);
+                if(p.Host)HostAir(p.Game,watts,busy,step);
             }catch(Exception ex){Fail(ex);}
         }
     }
     public void Stop(){
         lock(this){
+            preAir=null;
             if(!Active)return;
             try{
                 if(Device.Mode()==originalMode){
@@ -278,6 +327,18 @@ internal sealed class Thermal {
                 Reason="请检查原厂温控";
             }
             Active=false;
+        }
+    }
+    public string LimitNote {
+        get{
+            if(!Active || curve==null || !curve.Host || String.IsNullOrEmpty(curve.Reason))return "";
+            return curve.Reason+"保护    /    "+(curve.HoldSeconds>0?"冷却至少 "+curve.HoldSeconds+" 秒":Temp>100?"等待温度回落":"逐步恢复功耗");
+        }
+    }
+    public string Sensors {
+        get{
+            if(!Active)return "";
+            return String.Format("辅助 CPUS {0} °C     机身 CHIS {1} °C     WLAS {2} °C",Case,Body,Wifi);
         }
     }
     public string Detail(){

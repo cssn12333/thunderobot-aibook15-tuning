@@ -1,7 +1,7 @@
 using System;
 class PolicyTests {
     static void Check(bool ok,string title){
-        if(!ok)throw new Exception("FAILED: "+title);
+        if(!ok){Console.Error.WriteLine("FAIL "+title);throw new Exception("FAILED "+title);}
         Console.WriteLine("PASS "+title);
     }
     static bool Budget(Heat h,int sustained,int peak){
@@ -161,10 +161,18 @@ class PolicyTests {
         Check(Budget(chassis,24,26),"the chassis emergency overrides the first CPU power step");
     }
     static void HostFans(){
-        foreach(var table in new[]{Device.Desk,Device.DeskLoad,Device.DeskHot}){
+        foreach(var table in new[]{Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
             Check(Device.HostTable(table) && table[8*13+6]==99 && table[9*13+5]==93,
                 "recognized host table requests the last step beyond 98 C and releases at 93 C");
         }
+        bool compute=true;
+        for(int j=0;j<130;j++){
+            int field=j%13;
+            int expected=field==1?48:47;
+            compute &= field==1 || field==2 ? Device.DeskCompute[j]==(j>=117?53:expected) :
+                       Device.DeskCompute[j]==Device.Desk[j];
+        }
+        Check(compute,"parallel pre-cooling only changes verified fan targets and retains the top row");
         bool hot=true;
         for(int j=0;j<130;j++){
             int field=j%13;
@@ -190,7 +198,7 @@ class PolicyTests {
         Check(mobile.PL1==18&&mobile.PL2==28,"battery first");
         var quiet=new Heat(false,false);quiet.Update(91,54,38,39,2600,2820,39,18,2);
         Check(quiet.PL1<=30,"quiet response");
-        foreach(var curve in new[]{Device.Day,Device.Desk,Device.DeskLoad,Device.DeskHot,Device.DC}){
+        foreach(var curve in new[]{Device.Day,Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot,Device.DC}){
             bool safe=curve.Length==130&&curve[9*13+2]==53&&curve[8*13+6]<=99;
             for(int i=1;i<10;i++){
                 int j=i*13;
@@ -264,7 +272,7 @@ class PolicyTests {
         recovery.UpdateLive(true,74,29,38,2);
         Check(!recovery.Hot && recovery.Limit.P==4400,"responsive again once cool even at moderate busy");
         var multi=new Policy(false,false);multi.UpdateLive(true,80,33,72,4);
-        Check(multi.Wide && multi.Preference(1)==49 && multi.Preference(0)==52,"wide daily EPP");
+        Check(multi.Wide && multi.Preference(1)==49 && multi.Preference(0)==46,"wide daily EPP");
         Check(multi.ShortUs==0 && multi.MinActive==15 && multi.LongPolicy==5,"tested daily all-core policy");
         multi.UpdateLive(true,75,21,12,4);
         Check(multi.ShortUs==4500 && multi.MinActive==15 && multi.LongPolicy==5,"restore parking and short task preference");
@@ -274,6 +282,14 @@ class PolicyTests {
         Check(!reader.Economy && reader.Limit.P==4400,"recent input keeps interactive cap");
         reader.UpdateLive(true,62,16,10,2,35);
         Check(reader.Economy && reader.Limit.P==4200 && reader.Preference(1)==52 && reader.MinActive==0,"reading state");
+        Check(reader.Preference(0)==64 && reader.Preference(2)==52,"reading permits lower idle package power");
+        var focus=new Policy(false,false);
+        Check(focus.Preference(0)==50 && focus.Preference(1)==42 && focus.Preference(2)==42
+              && focus.Limit.P==4400 && focus.Limit.E==3300 && focus.SmtPolicy==0,"daily interactive class requests");
+        Check(!focus.EndEconomy(),"no accidental interactive reset");
+        Check(focus.UpdateLive(true,52,14,4,12,45) && focus.Economy && focus.EndEconomy() &&
+              !focus.Economy && focus.Preference(0)==50 && focus.Limit.P==4400,"input restores interactive requests");
+        Check(!new Policy(true,false).EndEconomy() && !new Policy(false,true).EndEconomy(),"input watcher excludes host and battery");
         reader.UpdateLive(true,70,32,32,2,27);
         Check(reader.Economy,"isolated activity does not churn plan");
         reader.UpdateLive(true,70,32,33,2,29);
@@ -332,7 +348,18 @@ class PolicyTests {
         Check(a.Limit.P==b.Limit.P&&a.Preference(1)==b.Preference(1)&&!b.Host,"AC preference never leaks into DC");
         Check(desk.Limit.P==0&&desk.Limit.E==0,"unrestricted host burst");
         Check(a.LongPolicy==4 && a.ShortUs==4500 && a.MinActive==0,"DC short and long scheduling");
-        Check(desk.LongPolicy==2 && desk.ShortUs==0 && desk.MinActive==15,"unchanged host scheduling");
+        Check(desk.LongPolicy==5 && desk.ShortUs==4500 && desk.MinActive==15 && desk.SmtPolicy==2,"parallel work uses automatic long scheduling and round robin SMT unpark");
+        Check(!desk.Game && desk.Preference(0)==20 && desk.Preference(1)==20 && desk.Preference(2)==20,"compute EPP");
+        desk.SwitchGame(true);
+        Check(desk.Game && desk.LongPolicy==2 && desk.ShortUs==0 && desk.MinActive==15 && desk.SmtPolicy==0,"game prefers fast cores without hard affinity");
+        Check(desk.Preference(0)==24 && desk.Preference(1)==8 && desk.Preference(2)==8,"game EPP");
+        desk.UpdateLive(true,95,63,84,5);
+        Check(desk.Wide && desk.Limit.P==0 && desk.Limit.E==0 && desk.LongPolicy==2 && desk.ShortUs==0,"game keeps burst limits in wide load");
+        desk.SwitchGame(false);
+        Check(desk.Wide && desk.Limit.P==0 && desk.Limit.E==0 && desk.LongPolicy==5 && desk.ShortUs==4500 && desk.SmtPolicy==2,"switch to compute retains load without a clock ceiling");
+        desk.UpdateLive(true,72,12,10,6);
+        var unpluggedGame=new Policy(true,true,true);
+        Check(!unpluggedGame.Game && !unpluggedGame.Host && unpluggedGame.LongPolicy==4 && unpluggedGame.Preference(1)==62,"game selection never changes DC policy");
         day.Step(60,90,2);
         Check(day.Index==0,"2 second peak ignored");
         day.Step(60,90,2);

@@ -39,6 +39,9 @@ internal sealed class Energy {
     public Energy(string root){path=Path.Combine(root,"energy.csv");}
     public void Begin(string profile,BatteryReading battery){
         End();
+        // "host" identifies pre-v6 records on disk. Keep it as the IPC
+        // and preference key, and start a new history group for computation.
+        if(profile=="host")profile="compute";
         if(mode!=profile){RecentPkg=RecentDC=-1;}
         mode=profile;
         if(mode=="battery"&&battery.Valid){from=last=(int)battery.RemainingMWh;CurrentDC=battery.Watts;}
@@ -94,6 +97,9 @@ internal sealed class Energy {
 // Keep the latest session separate from a previous AC/DC period or sleep.
 // Only read on demand, so opening the history is the only operation that scans the log.
 internal sealed class RecentUse {
+    public static string ModeName(string key){
+        return key=="battery"?"续航":key=="host"?"主机":key=="compute"?"多核":key=="game"?"游戏":key=="daily"?"日用":null;
+    }
     public int Rows;
     public string Mode;
     public double Duration;
@@ -113,7 +119,7 @@ internal sealed class RecentUse {
             DateTime end;
             if(v.Length!=11 || !DateTime.TryParseExact(v[0],"yyyy-MM-dd HH:mm:ss",
                CultureInfo.InvariantCulture,DateTimeStyles.None,out end))break;
-            if(v[1]!="battery" && v[1]!="daily" && v[1]!="host")break;
+            if(ModeName(v[1])==null)break;
             double duration=Number(v[2],330);
             if(duration<30 || end.Ticks<TimeSpan.TicksPerSecond*duration)break;
             if(Rows==0)Mode=v[1];
@@ -130,7 +136,7 @@ internal sealed class RecentUse {
     }
     public override string ToString(){
         if(Rows==0)return "还没有完整记录。运行约 5 分钟后可点刷新。";
-        string label=Mode=="battery"?"离电":Mode=="host"?"主机":"日用";
+        string label=Mode=="battery"?"离电":ModeName(Mode);
         string text=string.Format("最近一段{0}记录    {1:F1} 分钟",label,Duration/60);
         if(Package>0)text+=string.Format("    封装均值 {0:F1} W",Package);
         if(Battery>0)text+=string.Format("    电池均值 {0:F1} W",Battery);

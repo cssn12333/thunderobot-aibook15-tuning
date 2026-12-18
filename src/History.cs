@@ -47,7 +47,7 @@ internal sealed class History : Form {
             for(int i=rows.Length-1;i>0&&list.Items.Count<144;i--){
                 string[] v=rows[i].Split(',');
                 if(v.Length!=11||v[0].Length!=19)continue;
-                string profile=v[1]=="battery"?"续航":v[1]=="host"?"主机":"日用";
+                string profile=RecentUse.ModeName(v[1])??"未知";
                 var line=new ListViewItem(new string[]{v[0].Substring(5,11),profile,Value(v[2],"F0"),Value(v[3],"F1"),
                     Value(v[5],"F1"),Value(v[6],"F0"),Value(v[4],"F1"),Value(v[9],"F0"),
                     Value(v[7],"F0")+" / "+Value(v[8],"F0")});

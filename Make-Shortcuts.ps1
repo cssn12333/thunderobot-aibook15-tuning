@@ -9,7 +9,8 @@ if(!(Test-Path -LiteralPath $program -PathType Leaf)){throw '请先构建 Aibook
 $icons=Join-Path $PSScriptRoot 'icons'
 $entries=@(
   @{Label='雷神_日常静音';Mode='daily';Hint='插电使用日常静音。拔电自动进入续航。'},
-  @{Label='雷神_主机性能';Mode='host';Hint='插电使用主机性能。拔电自动进入续航。'}
+  @{Label='雷神_游戏性能';Mode='game';Hint='插电时偏好 P 核，兼顾关键线程延迟。拔电自动进入续航。'},
+  @{Label='雷神_多核性能';Mode='host';Hint='插电时优先并行吞吐，适用于多进程、编译和渲染。拔电自动进入续航。'}
 )
 $shell=New-Object -ComObject WScript.Shell
 foreach($entry in $entries){
@@ -22,7 +23,7 @@ foreach($entry in $entries){
 $null=[IO.Directory]::CreateDirectory($Folder)
 $null=[IO.Directory]::CreateDirectory($icons)
 Add-Type -AssemblyName System.Drawing
-function New-AibookEntryIcon([bool]$HostMode,[string]$Target){
+function New-AibookEntryIcon([string]$Mode,[string]$Target){
     $sizes=16,20,24,32,40,48,64,128,256
     $data=[Collections.Generic.List[byte[]]]::new()
     foreach($n in $sizes){
@@ -31,7 +32,7 @@ function New-AibookEntryIcon([bool]$HostMode,[string]$Target){
         $buffer=[IO.MemoryStream]::new()
         $path=[Drawing.Drawing2D.GraphicsPath]::new()
         $line=[Drawing.Pen]::new([Drawing.Color]::White,6)
-        $bg=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($(if($HostMode){'#2454B5'}else{'#087C69'})))
+        $bg=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($(if($Mode -eq 'game'){'#6841A4'}elseif($Mode -eq 'host'){'#2454B5'}else{'#087C69'})))
         try{
             $g.SmoothingMode='AntiAlias'
             $g.ScaleTransform($n/100.0,$n/100.0)
@@ -43,7 +44,19 @@ function New-AibookEntryIcon([bool]$HostMode,[string]$Target){
             $g.FillPath($bg,$path)
             $path.Reset()
             $line.StartCap=$line.EndCap='Round'
-            if($HostMode){
+            if($Mode -eq 'game'){
+                $path.AddBezier(15,67,17,41,23,24,34,28)
+                $path.AddBezier(34,28,45,32,55,32,66,28)
+                $path.AddBezier(66,28,77,24,83,41,85,67)
+                $path.AddBezier(85,67,85,82,72,79,62,66)
+                $path.AddLine(62,66,38,66)
+                $path.AddBezier(38,66,28,79,15,82,15,67)
+                $g.FillPath([Drawing.Brushes]::White,$path)
+                $g.FillRectangle($bg,26,45,19,6)
+                $g.FillRectangle($bg,33,38,6,20)
+                $g.FillEllipse($bg,56,47,8,8)
+                $g.FillEllipse($bg,65,38,8,8)
+            }elseif($Mode -eq 'host'){
                 $points=[Drawing.Point[]]@([Drawing.Point]::new(50,15),[Drawing.Point]::new(24,56),[Drawing.Point]::new(46,56),[Drawing.Point]::new(40,86),[Drawing.Point]::new(78,39),[Drawing.Point]::new(55,39),[Drawing.Point]::new(68,15))
                 $g.FillPolygon([Drawing.Brushes]::White,$points)
             }else{
@@ -75,7 +88,7 @@ function New-AibookEntryIcon([bool]$HostMode,[string]$Target){
 }
 foreach($entry in $entries){
     $icon=Join-Path $icons ($entry.Mode+'.ico')
-    New-AibookEntryIcon -HostMode ($entry.Mode -eq 'host') -Target $icon
+    New-AibookEntryIcon -Mode $entry.Mode -Target $icon
     $path=Join-Path $Folder ($entry.Label+'.lnk')
     $link=$shell.CreateShortcut($path)
     $link.TargetPath=$program

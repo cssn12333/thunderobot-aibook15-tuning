@@ -172,8 +172,16 @@ internal static class Device {
         for(int j=0;j<130;j+=13)b[j+1]=b[j+2]=53;
         return b;
     }
+    // Parallel work can heat up faster than the EC walks the middle rows.
+    // Keep the 99 C top step. Do not touch the OEM full-fan switch.
+    public static readonly byte[] DeskCompute=ComputeAir();
+    static byte[] ComputeAir(){
+        byte[] b=(byte[])DeskLoad.Clone();
+        for(int j=0;j<9*13;j+=13){b[j+1]=48;b[j+2]=47;}
+        return b;
+    }
     public static bool HostTable(byte[] b){
-        return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot)||Same(b,Desk54)||Same(b,DeskLoad54);
+        return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot)||Same(b,DeskCompute)||Same(b,Desk54)||Same(b,DeskLoad54);
     }
     public static readonly byte[] DC=Curve(
         new int[]{0,18,18,20,23,26,31,38,46,53},new int[]{54,65,72,78,83,87,91,94,97,120},

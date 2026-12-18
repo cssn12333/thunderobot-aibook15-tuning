@@ -7,13 +7,24 @@ using Microsoft.Win32;
 using System.Threading;
 using System.Collections.Generic;
 
+// "host" stays the on-disk and IPC spelling for the old performance shortcut.
+internal static class AcChoice {
+    public static bool Valid(string s){return s=="daily" || s=="host" || s=="game";}
+    public static string Parse(string s){
+        string key=(s??"").Trim();
+        return Valid(key)?key:"daily";
+    }
+    public static string Label(string s){return s=="game"?"游戏性能":s=="host"?"多核性能":"日用静音";}
+    public static Policy Create(string s,bool dc){return new Policy(s=="host" || s=="game",dc,s=="game");}
+}
+
 internal static class Install {
     public static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AibookTuner3");
     static string PathOf(string name){return Path.Combine(Folder,name);}
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     const string Item="AibookTuner3";
     public static Guid Id,Old;
-    public static bool Host;
+    public static string Preference="daily";
     public static void Log(string s){
         try {
             string f=PathOf("events.log");
@@ -25,10 +36,10 @@ internal static class Install {
         string p=PathOf(name);File.WriteAllText(p+".tmp",text);
         if(File.Exists(p))File.Replace(p+".tmp",p,null);else File.Move(p+".tmp",p);
     }
-    public static void SaveMode(){Save("preference.txt",Host?"host":"daily");}
+    public static void SaveMode(){Save("preference.txt",Preference);}
     public static bool Load(){
         Directory.CreateDirectory(Folder);
-        Host=File.Exists(PathOf("preference.txt"))&&File.ReadAllText(PathOf("preference.txt")).Trim()=="host";
+        Preference=AcChoice.Parse(File.Exists(PathOf("preference.txt"))?File.ReadAllText(PathOf("preference.txt")):null);
         if(!File.Exists(PathOf("plans.txt")))return false;
         string[] a=File.ReadAllLines(PathOf("plans.txt"));Id=Guid.Parse(a[0]);Old=Guid.Parse(a[1]);
         if(Id==Guid.Empty||Old==Id||Id==Plan.Balanced)throw new Exception("方案记录无效，已停止写入");
@@ -74,7 +85,7 @@ internal static class Install {
 }
 internal static class Entry {
     public const string Prefix=@"Local\AibookTune3.";
-    public static readonly string[] Commands={"host","daily","status","restore","start"};
+    public static readonly string[] Commands={"host","game","daily","status","restore","start","preair"};
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [STAThread] static int Main(string[] args){
         SetProcessDpiAwarenessContext((IntPtr)(-4));
@@ -93,6 +104,9 @@ internal static class Entry {
                     }
                     throw new Exception("已有调度进程尚未就绪，请查看 events.log");
                 }
+                // An airflow request can only reach an existing controller. Never
+                // create a plan or start managing hardware for this command.
+                if(cmd=="preair")return 3;
                 if(cmd=="restore"){Thermal.Recover();Install.Undo();return 0;}
                 bool exists=Install.Load();
                 if(cmd=="status"&&(!exists||Plan.Current()!=Install.Id)){
@@ -123,6 +137,8 @@ internal static class Entry {
 }
 internal sealed partial class PanelWindow:Form {
     System.Windows.Forms.Timer poll=new System.Windows.Forms.Timer();
+    // AC reading only. This timer does not sample EC, RAPL, or individual keys.
+    readonly System.Windows.Forms.Timer inputWatch=new System.Windows.Forms.Timer{Interval=250};
     List<EventWaitHandle> events=new List<EventWaitHandle>();
     List<RegisteredWaitHandle> waits=new List<RegisteredWaitHandle>();
     Policy policy; readonly Thermal thermal=new Thermal();
@@ -141,37 +157,129 @@ internal sealed partial class PanelWindow:Form {
     }
     int failures;
     bool closed;
+    string lastInactive;
     bool Battery {get{return SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Online;}}
-    string Mode {get{return policy.DC?"离电续航":policy.Host?"主机性能":"日用静音";}}
+    string Profile {get{return policy.DC?"battery":policy.Game?"game":policy.Host?"host":"daily";}}
+    string Mode {get{return policy.DC?"离电续航":AcChoice.Label(Profile);}}
+    void ReportHardware(){
+        if(thermal.Active){lastInactive=null;return;}
+        string reason=string.IsNullOrEmpty(thermal.Reason)?"控制器已停止":thermal.Reason;
+        if(lastInactive==reason)return;
+        Install.Log(Mode+"  硬件调度未接管  "+reason);
+        lastInactive=reason;
+    }
     void Dispatch(string cmd) {
         if(closed)return;
         try{
             if(cmd=="restore"){poll.Stop();thermal.Stop(); Install.Undo();Exit();return;}
             if(cmd=="status"){Reveal();return;}
-            if(cmd=="start" || (!thermal.Active && (cmd=="host" || cmd=="daily")))thermal.Retry();
-            bool choose=cmd=="daily"||cmd=="host";
-            if(choose)Install.Host=cmd=="host";
-            if(choose && policy.DC && Battery){
-                // Stage only the next AC profile. Do not reset the DC controller,
-                // its heat history or a running battery measurement.
-                Plan.Configure(Install.Id,Install.Host);
-                Plan.Limits(Install.Id,new Policy(Install.Host,false));
-                Install.Log("下次插电使用"+(Install.Host?"主机性能":"日用静音"));
-                RefreshView();
-            }else if(!choose || policy.DC || Battery || Install.Host!=policy.Host || !thermal.Active){
-                Apply(true);
+            if(cmd=="preair"){
+                if(!suspended && policy!=null && policy.Host && !policy.DC && !Battery &&
+                    thermal.Active && Plan.Current()==Install.Id)thermal.RequestAir();
+                return;
             }
-            Install.SaveMode(); Install.Startup(true);
+            bool choose=AcChoice.Valid(cmd);
+            if(!choose && cmd!="start")return;
+            // A user command can arrive after sleep even if Windows never sent
+            // the matching resume message. Never leave the poll loop stopped.
+            bool wake=suspended;
+            if(wake){
+                suspended=false;poll.Start();
+                Install.Log("手动恢复轮询，重新核验供电和硬件  "+cmd);
+                if(Plan.Current()!=Install.Id){Exit();return;}
+            }
+            try{
+                if(choose)Choose(cmd,wake);
+                else {thermal.Retry();Apply(true);Install.Startup(true);}
+            }finally{if(wake && !closed)thermal.CheckAfterTransition();}
         }catch(Exception e){Install.Log(e.ToString());MessageBox.Show(e.Message,"调度切换失败");}
     }
+    void PrepareAC(bool configure){
+        var ac=AcChoice.Create(Install.Preference,false);
+        if(configure)Plan.Configure(Install.Id,ac.Host);
+        Plan.Limits(Install.Id,ac);
+    }
+    void SelectPerformance(bool game){
+        // Keep the controller, fan hold, power cooldown and sampling interval.
+        policy.SwitchGame(game);
+        bool dirty=Plan.Limits(Install.Id,policy);
+        if(Plan.Current()!=Install.Id)throw new InvalidOperationException("电源方案已由外部切换");
+        if(dirty)Plan.Activate(Install.Id);
+    }
+    void Choose(string next,bool wake=false){
+        if(Plan.Current()!=Install.Id){Exit();return;}
+        string previous=Install.Preference;
+        bool dc=Battery;
+        bool stage=!wake && policy.DC && dc;
+        bool current=!wake && !dc && !policy.DC && thermal.CheckSelection();
+        if(!wake && next==previous && (stage || (current && Profile==next)))return;
+        bool shared=current && policy.Host && next!="daily";
+        try{
+            Install.Preference=next;
+            if(stage){
+                // Do not reset DC temperature history or split a battery record.
+                PrepareAC(true);
+                Install.Log("下次插电使用"+AcChoice.Label(next));
+            }else if(shared){
+                SelectPerformance(next=="game");
+                Install.Log(Mode+"  "+Plan.Summary(Install.Id,false));
+            }else{
+                if(wake || !thermal.Active)thermal.Retry();
+                Apply(true);
+            }
+            if(previous!=next)Install.SaveMode();
+        }catch{
+            Install.Preference=previous;
+            try{
+                if(Plan.Current()!=Install.Id)Exit();
+                else if(stage && Battery)PrepareAC(true);
+                else if(shared && !Battery)SelectPerformance(previous=="game");
+                else Apply(true);
+            }catch(Exception restore){
+                // Let the normal bounded retry path reapply the saved profile.
+                Install.Log("恢复上次档位失败 "+restore.Message);
+                failures=1;poll.Interval=1000;
+            }
+            if(!closed)RefreshView();
+            throw;
+        }
+        if(shared){
+            energy.Begin(Profile,BatterySample());
+            sensor.Tick();
+        }
+        RefreshView();
+    }
+    void ArmInputWatch(){
+        if(!closed)inputWatch.Enabled=!suspended && failures==0 && policy!=null &&
+            !policy.DC && !policy.Host && policy.Economy && thermal.Active;
+    }
+    void CheckInput(double idle){
+        if(closed || !inputWatch.Enabled || idle>=5)return;
+        inputWatch.Stop();
+        if(suspended || failures>0 || policy==null || policy.DC || policy.Host || !policy.Economy)return;
+        try{
+            if(Plan.Current()!=Install.Id){Exit();return;}
+            if(Battery){Tick(false);return;}
+            if(!thermal.Active || !policy.EndEconomy())return;
+            bool dirty=Plan.Limits(Install.Id,policy);
+            if(Plan.Current()!=Install.Id){Exit();return;}
+            if(dirty)Plan.Activate(Install.Id);
+            Install.Log(Mode+"  恢复交互响应  "+policy.Limit);
+            if(Visible)RefreshView();
+        }catch(Exception e){
+            // Ask the normal bounded recovery loop to recheck ownership and supply.
+            Install.Log("恢复交互设置失败 "+e.Message);
+            failures=1;poll.Interval=1000;
+        }
+    }
     void Apply(bool all){
-        var p=new Policy(Install.Host,Battery);
-        if(all)Plan.Configure(Install.Id,Install.Host);
-        Plan.Limits(Install.Id,new Policy(Install.Host,false));
+        inputWatch.Stop();
+        var p=AcChoice.Create(Install.Preference,Battery);
+        PrepareAC(all);
         Plan.Limits(Install.Id,new Policy(false,true));
         Plan.Activate(Install.Id);
-        policy=p; thermal.Start(p);
-        energy.Begin(p.DC?"battery":p.Host?"host":"daily",BatterySample());
+        policy=p; thermal.Start(p);ReportHardware();
+        energy.Begin(Profile,BatterySample());
         sensor.Tick();
         poll.Interval=policy.DC?4000:1000;
         Install.Log(Mode+"  "+Plan.Summary(Install.Id,policy.DC));
@@ -180,7 +288,7 @@ internal sealed partial class PanelWindow:Form {
     public void Start(string cmd){
         IntPtr handle=Handle;
         AppDomain.CurrentDomain.ProcessExit+=delegate{thermal.Stop();};
-        AppDomain.CurrentDomain.UnhandledException+=delegate{thermal.Stop();};
+        AppDomain.CurrentDomain.UnhandledException+=delegate{Install.Log("未处理异常，归还硬件控制");thermal.Stop();};
         Application.ApplicationExit+=delegate{thermal.Stop();};
         foreach(string name in Entry.Commands){
             var ev=new EventWaitHandle(false,EventResetMode.AutoReset,Entry.Prefix+name);
@@ -190,9 +298,24 @@ internal sealed partial class PanelWindow:Form {
                 if(!closed && IsHandleCreated)try{BeginInvoke((Action)delegate{Dispatch(local);});}catch(InvalidOperationException){}
             },null,Timeout.Infinite,false));
         }
-        if(cmd=="host"||cmd=="daily")Install.Host=cmd=="host";
-        Apply(true);Install.SaveMode();
-        if(cmd!="login")Install.Startup(true);
+        string previous=Install.Preference;
+        if(AcChoice.Valid(cmd))Install.Preference=cmd;
+        try{
+            Apply(true);
+            if(cmd!="login")Install.Startup(true);
+            if(AcChoice.Valid(cmd) || cmd=="start")Install.SaveMode();
+        }catch{
+            thermal.Stop();
+            if(previous!=Install.Preference){
+                Install.Preference=previous;
+                try{
+                    PrepareAC(true);
+                    if(Plan.Current()==Install.Id)Plan.Activate(Install.Id);
+                }catch(Exception restore){Install.Log("恢复上次插电设置失败 "+restore.Message);}
+            }
+            throw;
+        }
+        inputWatch.Tick+=delegate{CheckInput(InactiveSeconds());};
         poll.Tick+=delegate{Tick(false);};poll.Start();
         if(cmd=="status")Reveal();
     }
@@ -202,10 +325,15 @@ internal sealed partial class PanelWindow:Form {
         if(m.Msg==0x218 && policy!=null && !closed){ // PBT_APMPOWERSTATUSCHANGE / automatic resume
             int code=m.WParam.ToInt32();
             if(code==4){
-                suspended=true;poll.Stop();thermal.Stop();energy.End();return;
+                if(suspended)return;
+                Install.Log("收到睡眠通知，暂停轮询并归还硬件  "+Mode);
+                suspended=true;inputWatch.Stop();poll.Stop();thermal.Stop();energy.End();return;
             }
             bool resume=code==18 || (code==7 && suspended);
-            if(resume){suspended=false;poll.Start();}
+            if(resume){
+                Install.Log("收到唤醒通知，恢复轮询并核验硬件  "+code);
+                suspended=false;poll.Start();
+            }
             if(!suspended && ((code==10 && Battery!=policy.DC) || resume))
                 BeginInvoke((Action)delegate{Tick(resume);});
         }
@@ -225,6 +353,7 @@ internal sealed partial class PanelWindow:Form {
             if(valid){
                 thermal.Tick(policy,sensor.Watts,sensor.Busy,sensor.Seconds,idle>=0 && idle<10,
                     policy.Host && BatteryReading.Read().SupplementingAC);
+                ReportHardware();
                 energy.Tick(sensor.Seconds,sensor.Watts,sensor.Busy,thermal.Active?thermal.F1:-1,
                     thermal.Active?thermal.F2:-1,policy.Economy,policy.Wide,BatterySample());
             }else if(sensor.Seconds>=30){
@@ -237,9 +366,9 @@ internal sealed partial class PanelWindow:Form {
                 Install.Log(String.Format("{0}  {1}  {2:F1} W  CPU {3:F0}%  {4}",Mode,policy.Label,sensor.Watts,sensor.Busy,policy.Limit));
             }
             poll.Interval=policy.DC?(Visible||policy.Index>0||policy.Wide||sensor.Busy>=38||thermal.Temp>78?3000:8000):(policy.Host||thermal.Temp>84||thermal.A>33?1000:2000);
-            RefreshView();failures=0;
+            RefreshView();failures=0;ArmInputWatch();
         }catch(Exception e){
-            Install.Log(e.Message);poll.Interval=5000;
+            inputWatch.Stop();Install.Log(e.Message);poll.Interval=5000;
             if(++failures>=3){
                 try{if(Plan.Current()==Install.Id)Plan.Activate(Plan.Balanced);}catch(Exception ex){Install.Log(ex.Message);}
                 Exit();
@@ -247,9 +376,9 @@ internal sealed partial class PanelWindow:Form {
         }
     }
     void Exit(){
-        if(closed)return;closed=true;poll.Stop();thermal.Stop();energy.End();
+        if(closed)return;closed=true;inputWatch.Stop();poll.Stop();thermal.Stop();energy.End();
         foreach(var w in waits)w.Unregister(null);
         foreach(var e in events)e.Dispose();
-        sensor.Dispose();poll.Dispose();Application.ExitThread();
+        sensor.Dispose();inputWatch.Dispose();poll.Dispose();Application.ExitThread();
     }
 }

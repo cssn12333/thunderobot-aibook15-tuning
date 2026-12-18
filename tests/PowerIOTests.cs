@@ -2,7 +2,7 @@ using System;
 using System.IO;
 class PowerIOTests {
     static void Check(bool ok,string test){
-        if(!ok)throw new Exception("FAILED "+test);
+        if(!ok){Console.Error.WriteLine("FAIL "+test);throw new Exception("FAILED "+test);}
         Console.WriteLine("PASS "+test);
     }
     static void Init(byte[] curve){
@@ -52,8 +52,8 @@ class PowerIOTests {
         Init(Device.Factory);Device.failAt=1;bool rejected=false;
         try{Device.RepairFactoryAC(()=>true);}catch(IOException){rejected=true;}
         Check(rejected && Device.IsSplitResume(),"failed correction is reported and leaves split unchanged");
-        foreach(var prev in new[]{Device.Desk,Device.DeskLoad,Device.DeskHot}){
-            foreach(var next in new[]{Device.Desk,Device.DeskLoad,Device.DeskHot}){
+        foreach(var prev in new[]{Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
+            foreach(var next in new[]{Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
                 Init(prev);
                 Device.SetTable(next);
                 Check(Device.Same(Device.ReadTable(),next),"exact 130-byte fan readback");

@@ -12,8 +12,8 @@ namespace System.Windows.Forms {
 static class Install { public static void Log(string s){} }
 static class Device {
     public sealed class DriverUnavailable : System.IO.IOException {}
-    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
-    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot);}
+    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DeskCompute=Table(28),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskCompute)||Same(b,DeskHot);}
     static byte[] Table(byte id){
         var b=new byte[130];
         for(int i=0;i<10;i++){b[i*13]=(byte)i;b[i*13+1]=id;}
@@ -28,7 +28,7 @@ static class Device {
     public static void Verify(){}
     public static int Mode(){probes++;if(offline)throw new DriverUnavailable();return mode;}
     public static bool MaxFan(){return force;}
-    public static int temp=64,fan=2000,body=37,tableWrites; public static int Temp(int i){return i==0?temp:i==3?body:37;}
+    public static int temp=64,fan=2000,body=37,cpus=37,tableWrites; public static int Temp(int i){return i==0?temp:i==3?body:i==1?cpus:37;}
     public static int Fan(int i){return fan;}
     public static bool matchingWords=true;
     public static int repairCount;
@@ -50,12 +50,16 @@ static class Device {
     public static bool Same(byte[] a,byte[] b){return a==b;}
     public static byte[] ReadTable(){return current;}
     public static void SetTable(byte[] t){current=t;tableWrites++;}
-    public static bool CheckRow(byte[] t,int i){return Same(t,current);}
+    public static bool simulateGlitch;
+    public static bool CheckRow(byte[] t,int i){
+        if(simulateGlitch){simulateGlitch=false;return false;}
+        return Same(t,current);
+    }
     public static bool Is(byte[] t,int a,int b){return Same(t,current)&&limits[0]==32768+a*8&&limits[1]==32768+b*8;}
 }
 class TransitionTests {
     static void Check(bool yes,string title){
-        if(!yes)throw new Exception("FAILED "+title);
+        if(!yes){Console.Error.WriteLine("FAIL "+title);throw new Exception("FAILED "+title);}
         Console.WriteLine("PASS "+title);
     }
     static void Battery(bool on){
@@ -116,10 +120,28 @@ class TransitionTests {
         Check(!sleep.Active && Device.Is(Device.Factory,18,28),"third-party 18/28 is not proof of AC ownership");
         Device.SetLimits(45,60);
         var highest=new Thermal();
+        highest.Start(host);
+        int checkWrites=Device.tableWrites;
+        Check(highest.CheckSelection() && Device.tableWrites==checkWrites,"matched manual re-selection is read only");
+        Device.SetTable(Device.Factory);Device.SetLimits(45,60);
+        Check(!highest.CheckSelection() && !highest.Active && Device.Is(Device.Factory,45,60),"shortcut sees an early factory reset");
+        highest.Retry();highest.Start(host);
+        Check(highest.Active && Device.Is(Device.Desk,65,70),"manual re-selection can restore performance after a reset");
+        Device.SetLimits(39,40);
+        Check(!highest.CheckSelection() && Device.Is(Device.Factory,39,40),"shortcut respects another power owner");
+        highest.Retry();highest.Start(host);
+        Check(!highest.Active && Device.Is(Device.Factory,39,40),"normal startup cannot raise a foreign limit");
+        Device.SetLimits(45,60);highest.Retry();highest.Start(host);checkWrites=Device.tableWrites;
+        Device.simulateGlitch=true;highest.Tick(host,24,10,10);
+        Check(highest.Active && !Device.simulateGlitch && Device.Is(Device.Desk,65,70) && checkWrites==Device.tableWrites,
+            "a single spurious row mismatch triggers full readback without a write");
+        Device.SetLimits(39,40);highest.Tick(host,24,10,10);
+        Check(!highest.Active && Device.Is(Device.Factory,39,40),"never replace a persistent external power limit");
+        Device.SetLimits(45,60);highest.Retry();
         Device.temp=98;Device.fan=4780;
         highest.Start(host);
         highest.Tick(host,63,99,1);
-        Check(Device.Is(Device.DeskLoad,65,70),"98 C keeps lead curve and both power windows");
+        Check(Device.Is(Device.DeskCompute,65,70),"98 C keeps parallel pre-cooling and both power windows");
         Device.temp=99;
         highest.Tick(host,64,99,1);
         Check(Device.Is(Device.DeskHot,65,70),"99 C requests highest row at every level");
@@ -139,7 +161,7 @@ class TransitionTests {
         Device.temp=96;highest.Tick(host,56,99,9);
         Check(Device.tableWrites==written,"stay on max curve during hysteresis without repeated writes");
         Device.temp=93;highest.Tick(host,54,96,1);
-        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"leave maximum once safe but keep parallel lead");
+        Check(Device.Same(Device.ReadTable(),Device.DeskCompute),"leave maximum once safe but keep parallel lead");
         Device.temp=71;highest.Tick(host,18,12,15);
         Check(Device.Is(Device.Desk,65,70),"quiet after hot work");
         Device.temp=99;highest.Tick(host,26,9,1);
@@ -161,16 +183,69 @@ class TransitionTests {
         Device.temp=100;highest.Start(host);highest.Stop();
         Check(Device.Is(Device.Factory,45,60),"release from highest curve restores factory pair");
         Device.temp=64;Device.fan=2000;
+        var game=new Policy(true,false,true);
+        var play=new Thermal();
+        play.Start(game);
+        play.Tick(game,48,18,1);
+        Check(Device.Is(Device.Desk,65,70),"single high-power frame does not change the curve");
+        play.Tick(game,49,19,1);
+        Check(Device.Is(Device.DeskLoad,65,70),"sustained game draw can start lead without 60 percent CPU load");
+        play.Tick(game,40,63,1);
+        Check(Device.Is(Device.DeskLoad,65,70),"game preserves lead");
+        Device.temp=99;play.Tick(game,49,16,1);
+        Check(Device.Is(Device.DeskHot,65,70),"game keeps the 99 C fan step");
+        Device.temp=102;play.Tick(game,49,16,1);
+        Check(Device.Is(Device.DeskHot,60,60),"game applies the same thermal trip");
+        game.SwitchGame(false);Device.temp=101;play.Tick(game,51,88,1);
+        Check(Device.Is(Device.DeskHot,60,60),"mode change does not erase thermal history");
+        Device.temp=64;play.Stop();
+        int normalFan=Device.fan;var board=new Thermal(); Device.fan=5200;Device.temp=101;Device.cpus=69;board.Start(host);
+        Check(Device.Is(Device.DeskHot,46,46) && board.LimitNote.Contains("CPUS") && board.Sensors.Contains("69"),
+            "CPUS rather than the CPU threshold explains the separate 46 W trip");
+        Device.temp=91;Device.cpus=66;board.Tick(host,45,92,9);
+        Check(Device.Is(Device.DeskHot,46,46),"do not drop airflow prematurely after a board temperature trip");
+        Device.cpus=63;board.Tick(host,45,92,2);
+        Check(Device.Is(Device.DeskLoad,46,46),"airflow can return to the lead once the board cools");
+        Device.temp=64;Device.cpus=37;board.Tick(host,20,10,15);
+        Check(Device.Is(Device.Desk,65,70) && board.LimitNote=="","normal budget clears the previous reason");
+        board.Stop();Device.fan=normalFan;
+
+        var air=new Thermal();
+        Check(!air.RequestAir(),"no airflow when controller is inactive");
+        air.Start(ac);
+        Check(!air.RequestAir() && Device.Is(Device.Day,33,46),"quiet mode denies manual airflow");
+        air.Start(host);
+        int countAir=Device.tableWrites;
+        Check(air.RequestAir() && !air.RequestAir() && Device.tableWrites==countAir,
+            "request only arms next sample and cannot be extended by repeated clicks");
+        air.Tick(host,13,4,1);
+        Check(Device.Is(Device.DeskCompute,65,70),"airflow while idle keeps both limits");
+        air.Tick(host,13,4,1);
+        Check(Device.tableWrites==countAir+1,"no repeated airflow writes");
+        Device.temp=102;air.Tick(host,65,90,1);
+        Check(Device.Is(Device.DeskHot,60,60),"CPU protection wins over manual airflow");
+        Device.temp=64;Battery(true);air.Start(dc);
+        Check(!air.RequestAir() && Device.Is(Device.DC,18,28),"no manual airflow on battery");
+        Battery(false);air.Start(host);air.Tick(host,18,8,1);
+        Check(Device.Is(Device.Desk,65,70),"power changes cancel the one-shot request");
+        air.CheckAfterTransition();
+        Check(!air.RequestAir(),"no airflow during a supply transition");
+        air.Stop();
+        var airOwner=new Thermal();airOwner.Start(host);
+        Check(airOwner.RequestAir(),"fresh request on active host");
+        Device.SetLimits(39,40);airOwner.Tick(host,18,8,1);
+        Check(!airOwner.Active && Device.Is(Device.Factory,39,40),"never pre-cool over a foreign power limit");
+        Device.SetLimits(45,60);
         var t=new Thermal();
         t.Start(host);Check(Device.Is(Device.Desk,65,70),"cold host");
         t.Tick(host,50,82,1);
-        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"parallel load triggers lead fan curve before temperature rises");
+        Check(Device.Same(Device.ReadTable(),Device.DeskCompute),"parallel load targets 4700 and 4800 before temperature rises");
         t.Tick(host,22,12,12);
         Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"fan lead does not chatter");
         t.Tick(host,22,12,3);
         Check(Device.Same(Device.ReadTable(),Device.Desk),"lead releases on a quiet sensor");
         t.Tick(host,51,90,1);
-        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"fan lead can rearm");
+        Check(Device.Same(Device.ReadTable(),Device.DeskCompute),"parallel lead can rearm");
         Battery(true);t.Start(new Policy(true,true));
         Check(Device.Is(Device.DC,18,28),"battery overrides the host choice");
         Battery(false);t.Start(host);

@@ -1,9 +1,10 @@
+using System.Linq;
 using System;
 using System.IO;
 class EnergyTests {
     static int count;
     static void Check(bool ok,string text){
-        if(!ok)throw new Exception("FAILED "+text);
+        if(!ok){Console.Error.WriteLine("FAIL "+text);throw new Exception("FAILED "+text);}
         Console.WriteLine("PASS "+text);count++;
     }
     static BatteryReading DC(uint mWh,int rate){
@@ -77,6 +78,31 @@ class EnergyTests {
             for(int j=1;j<9;j++)many[j]=data[1].Replace("08:03","08:0"+j);
             block=new RecentUse(many);
             Check(block.Rows==6 && block.Duration==360 && block.Battery<0,"cap recent summary to six entries");
+            string[] profiles={Energy.Header,
+                "2026-12-15 08:01:00,host,60,42,58,,,4200,4350,0,0",
+                "2026-12-15 08:02:00,game,60,30,30,,,3450,3550,0,0",
+                "2026-12-15 08:03:00,game,60,32,32,,,3500,3600,0,0"};
+            block=new RecentUse(profiles);
+            Check(block.Rows==2 && block.Package==31 && block.Mode=="game" && block.ToString().Contains("游戏"),
+                  "gaming history starts its own segment even with continuous AC power");
+            block=new RecentUse(new[]{Energy.Header,profiles[1]});
+            Check(block.Rows==1 && block.Mode=="host" && block.ToString().Contains("主机"),
+                  "legacy host history remains readable");
+            block=new RecentUse(new[]{Energy.Header,profiles[1],"2026-12-15 08:02:00,compute,60,50,79,,,4200,4350,0,60"});
+            Check(block.Rows==1 && block.Package==50 && block.ToString().Contains("多核"),
+                  "v6 compute history is not averaged with old host records");
+            Check(RecentUse.ModeName("unknown")==null && RecentUse.ModeName("daily")=="日用" &&
+                  RecentUse.ModeName("battery")=="续航","unknown profiles are not classified as daily");
+            s.Begin("game",invalid);
+            for(int i=0;i<6;i++)s.Tick(6,35,32,4100,4200,false,false,invalid);
+            s.Begin("host",invalid);
+            var gameRows=File.ReadAllLines(s.FileName);
+            Check(s.RecentPkg<0 && s.Seconds==0 && gameRows[gameRows.Length-1].Contains(",game,36.00,35.00,"),
+                "switching from game to host saves only the completed segment");
+            for(int i=0;i<6;i++)s.Tick(6,54,84,4600,4700,false,true,invalid);
+            s.End();
+            Check(File.ReadAllLines(s.FileName).Last().Contains(",compute,36.00,54.00,"),
+                "new host samples use the compute history key");
         }finally{
             File.Delete(s.FileName);
             File.Delete(Path.ChangeExtension(s.FileName,"prev.csv"));
