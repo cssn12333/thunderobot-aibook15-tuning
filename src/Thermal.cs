@@ -10,7 +10,7 @@ internal sealed class Thermal {
     public bool Assisting{get{return Active && curve!=null && curve.Assisting;}}
     public int Temp,Case,Wifi,Body,F1,F2,A,B;
     public string Reason="等待驱动";
-    int originalMode,lastChange,row,attempt,tries;
+    int originalMode,lastChange,row,attempt,tries,leadSeconds;
     byte[] baseline,applied;
     int[] stock;
     Heat curve;
@@ -59,7 +59,7 @@ internal sealed class Thermal {
         if(balance||quiet){Install.Log("供电切换后检测到原厂重载");Start(p);}
     }
     static bool OnBattery(){return SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Online;}
-    static bool Known(byte[] b){return Device.Same(b,Device.Day)||Device.Same(b,Device.Desk)||Device.Same(b,Device.DC);}
+    static bool Known(byte[] b){return Device.Same(b,Device.Day)||Device.HostTable(b)||Device.Same(b,Device.DC);}
     static bool GoodTable(byte[] table){
         for(int i=0;i<10;i++){
             int j=i*13;
@@ -75,9 +75,9 @@ internal sealed class Thermal {
             throw new Exception("传感器读数异常");
     }
     const int ParallelPeak=24;
-    int Target1 {get{return dc?Math.Min(curve.PL1,(stock[0]-32768)/8):curve.PL1;}}
+    int Target1 {get{return dc?Math.Min(curve.PL1,(stock[0]-32768)/8):curve.Effective1;}}
     int Target2(bool wide){
-        if(!dc)return curve.PL2;
+        if(!dc)return curve.Effective2;
         int allowed=Math.Min(curve.PL2,(stock[1]-32768)/8);
         return wide?Math.Min(ParallelPeak,allowed):allowed;
     }
@@ -170,7 +170,7 @@ internal sealed class Thermal {
                 curve=new Heat(p.Host,dc);
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,0,0,0);
                 byte[] next=dc?Device.DC:p.Host?Device.Desk:Device.Day;
-                Active=true; A=B=0;row=0;
+                Active=true; A=B=0;row=leadSeconds=0;
                 if(!p.Host)SetBudget();
                 Device.SetTable(next);applied=next;
                 SetBudget();Reason="";tries=attempt=lastChange=0;
@@ -186,6 +186,23 @@ internal sealed class Thermal {
             driverPending=true;Reason="等待 BOE 驱动恢复";attempt=tries=0;transition=null;return;
         }
         if(++tries>=3)disabled=true;
+    }
+    void HostAir(double watts,double busy,int step){
+        if(dc || disabled || !Active || transition!=null || !Device.HostTable(applied))return;
+        if((busy>=60 && watts>=42) || (busy>=80 && watts>=30))leadSeconds=14;
+        else leadSeconds=Math.Max(0,leadSeconds-step);
+        bool high=Device.Same(applied,Device.DeskLoad);
+        if((leadSeconds>0)==high || (high && (Temp>=86 || busy>=48)))return;
+        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
+        int[] pl=Device.Limits();
+        if(pl[0]!=32768+8*A || pl[1]!=32768+8*B || !Device.Same(Device.ReadTable(),applied)){
+            Stop(); Reason="外部控制已接管"; disabled=true;return;
+        }
+        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
+        byte[] next=high?Device.Desk:Device.DeskLoad;
+        Device.SetTable(next);
+        applied=next;row=0;
+        Install.Log(high?"主机风扇恢复常规曲线":"主机并行负载提前升速");
     }
     public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));
@@ -223,6 +240,7 @@ internal sealed class Thermal {
                     row=(row+3)%10;
                 }
                 SetBudget(wide);
+                if(p.Host)HostAir(watts,busy,step);
             }catch(Exception ex){Fail(ex);}
         }
     }

@@ -24,10 +24,10 @@ class PowerIOTests {
         Check(!Device.RepairFactoryAC(()=>false) && Device.writes==0,"offline never raises PL2");
         Check(Device.RepairFactoryAC(()=>true) && Device.writes==1 && Match(45,60),"AC restores one byte, preserves both time windows");
         Check(!Device.RepairFactoryAC(()=>true) && Device.writes==1,"no second correction");
-        Device.SetLimits(65,66);
-        Check(Match(65,66),"65 W crosses 64 W byte boundary");
+        Device.SetLimits(65,70);
+        Check(Match(65,70),"65 W crosses 64 W byte boundary");
         Device.SetLimits(18,28);Check(Match(18,28),"unplug from 65 W");
-        Device.SetLimits(65,66);Check(Match(65,66),"replug from battery");
+        Device.SetLimits(65,70);Check(Match(65,70),"replug from battery");
         Device.SetLimits(45,60);Check(Match(45,60),"release to stock");
         bool denied=false;
         try{Device.SetLimits(66,66);}catch(ArgumentOutOfRangeException){denied=true;}

@@ -140,20 +140,38 @@ internal static class Device {
         new int[]{18,18,20,23,26,29,32,38,46,53},new int[]{57,66,73,79,84,88,91,94,97,120},
         new int[]{39,42,46,50,54,58,62,66,70,120});
     public static readonly byte[] Desk=Curve(
-        new int[]{18,21,25,29,33,36,39,41,46,53},new int[]{62,70,78,84,89,92,95,97,99,120},
-        new int[]{40,44,48,52,56,60,64,68,72,120});
+        new int[]{18,21,25,29,33,37,41,45,47,53},new int[]{62,69,75,79,82,85,89,93,99,120},
+        new int[]{40,44,48,52,56,60,64,68,72,120},true);
+    // A short host-only lead at the start of heavy work. Preserve every
+    // temperature and timing byte. The EC retains autonomous speed control.
+    public static readonly byte[] DeskLoad=HighAir();
+    static byte[] HighAir(){
+        byte[] b=(byte[])Desk.Clone();
+        for(int i=2;i<8;i++){
+            int rpm=i==2?40:i==3?43:i<6?45:47;
+            b[i*13+1]=(byte)(rpm+1);
+            b[i*13+2]=(byte)rpm;
+        }
+        return b;
+    }
+    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad);}
     public static readonly byte[] DC=Curve(
         new int[]{0,18,18,20,23,26,31,38,46,53},new int[]{54,65,72,78,83,87,91,94,97,120},
         new int[]{35,39,44,48,52,57,62,66,70,120});
-    static byte[] Curve(int[] fan,int[] cpu,int[] body){
+    static byte[] Curve(int[] fan,int[] cpu,int[] body,bool desk=false){
         int[][] sensors={cpu,new int[]{44,49,54,59,63,67,71,75,79,120},new int[]{40,44,48,52,56,60,64,68,72,120},body};
         byte[] b=new byte[130];
         for(int i=0;i<10;i++){
             int j=i*13;
-            b[j]=(byte)i;b[j+1]=(byte)(fan[i]==0?0:Math.Min(53,fan[i]+2));b[j+2]=(byte)fan[i];
-            b[j+3]=(byte)(i==0?0:1);b[j+4]=(byte)(i==0?0:i<=6?5:3);
+            b[j]=(byte)i;b[j+1]=(byte)(fan[i]==0?0:Math.Min(53,fan[i]+(desk && i>=7?1:2)));b[j+2]=(byte)fan[i];
+            // Measured on R07BB09: the old 1/5 pair took ~6 s to raise
+            // the target and ~2 s to lower it. Use the short count on both
+            // sides for host only. Temperature hysteresis prevents chatter.
+            b[j+3]=(byte)(i==0?0:1);b[j+4]=(byte)(i==0?0:desk?1:i<=6?5:3);
             for(int s=0;s<4;s++){
                 int gap=s==0?(i>=8?3:6):5;
+                if(desk && s==0 && i>=4 && i<=7)gap=8;
+                if(desk && s==0 && i==8)gap=4;
                 b[j+5+s*2]=(byte)(i==0?0:sensors[s][i-1]-gap);
                 b[j+6+s*2]=(byte)sensors[s][i];
             }

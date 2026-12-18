@@ -105,8 +105,11 @@ internal sealed class Policy {
     double coolTime;
     public bool Hot {get;private set;}
     public bool Hotspot(int temp,double busy,double dt){
-        if(temp<=0){bool old=Hot; Hot=false;return old;}
-        if(!Hot && temp>=(DC?86:Host?93:89) && busy<47){
+        // EC temperature can lag a 22-to-1 thread transition by seconds.
+        // The AC host already has a package governor. A second P-core clock
+        // clamp carried the previous job's heat into the next single thread.
+        if(Host || temp<=0){bool old=Hot;Hot=false;coolTime=0;return old;}
+        if(!Hot && temp>=(DC?86:89) && busy<47){
             coolTime=0; Hot=true; return true;
         }
         if(!Hot)return false;
@@ -121,7 +124,7 @@ internal sealed class Policy {
             if(Economy)baseCap=new Cap(4200,3100);
             if(Wide)baseCap=DC?new Cap(2600,2000):Host?new Cap(0,0):new Cap(4200,3300);
             if(!Hot)return baseCap;
-            int max=DC?2600:Host?4000:3500;
+            int max=DC?2600:3500;
             return new Cap(baseCap.P==0?max:Math.Min(max,baseCap.P),baseCap.E);
         }
     }

@@ -12,7 +12,8 @@ namespace System.Windows.Forms {
 static class Install { public static void Log(string s){} }
 static class Device {
     public sealed class DriverUnavailable : System.IO.IOException {}
-    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad);}
     static byte[] Table(byte id){
         var b=new byte[130];
         for(int i=0;i<10;i++){b[i*13]=(byte)i;b[i*13+1]=id;}
@@ -66,12 +67,12 @@ class TransitionTests {
         var reset=new Thermal();
         Device.SetLimits(45,28);
         reset.Start(host);
-        Check(reset.Active && Device.repairCount==1 && Device.Is(Device.Desk,65,66),"AC recovery of confirmed 45/28 split");
+        Check(reset.Active && Device.repairCount==1 && Device.Is(Device.Desk,65,70),"AC recovery of confirmed 45/28 split");
         reset.Stop();Check(Device.Is(Device.Factory,45,60),"AC recovery stores correct baseline");
         Battery(true);Device.SetLimits(45,28);reset.Retry();reset.Start(dc);
         Check(reset.Active && Device.repairCount==2 && Device.Is(Device.DC,18,28),"DC recovery only lowers PL1");
         Battery(false);reset.Retry();reset.Start(host);
-        Check(reset.Active && Device.Is(Device.Desk,65,66),"host resumes after DC repair");
+        Check(reset.Active && Device.Is(Device.Desk,65,70),"host resumes after DC repair");
         reset.Stop();Check(Device.Is(Device.Factory,45,60),"restore AC after DC repair");
         Battery(true);reset.Retry();reset.Start(dc);
         Device.SetLimits(45,28);reset.Tick(dc,15,22,11);
@@ -94,13 +95,13 @@ class TransitionTests {
         reset.Stop();
         var doze=new Thermal();Battery(true);Device.SetLimits(45,28);
         doze.Start(dc);doze.Stop();Battery(false);doze.Start(host);
-        Check(doze.Active && Device.Is(Device.Desk,65,66),"DC repair and another sleep before replug");
+        Check(doze.Active && Device.Is(Device.Desk,65,70),"DC repair and another sleep before replug");
         doze.Stop();
         var sleep=new Thermal();
         sleep.Start(host);Battery(true);sleep.Start(dc);sleep.Stop();
         Check(Device.Is(Device.Factory,18,28),"sleep on DC never raises power");
         Battery(false);sleep.Start(host);
-        Check(sleep.Active && Device.Is(Device.Desk,65,66),"replug while sleeping recovers only our own DC limits");
+        Check(sleep.Active && Device.Is(Device.Desk,65,70),"replug while sleeping recovers only our own DC limits");
         Battery(true);sleep.Start(dc);sleep.Stop();sleep.Start(dc);sleep.Stop();Battery(false);
         sleep.Start(ac);Check(sleep.Active && Device.Is(Device.Day,33,46),"repeated battery sleep retains AC provenance");
         Battery(true);sleep.Start(dc);sleep.Stop();Device.SetLimits(17,25);Battery(false);
@@ -115,11 +116,19 @@ class TransitionTests {
         Check(!sleep.Active && Device.Is(Device.Factory,18,28),"third-party 18/28 is not proof of AC ownership");
         Device.SetLimits(45,60);
         var t=new Thermal();
-        t.Start(host);Check(Device.Is(Device.Desk,65,66),"cold host");
+        t.Start(host);Check(Device.Is(Device.Desk,65,70),"cold host");
+        t.Tick(host,50,82,1);
+        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"parallel load triggers lead fan curve before temperature rises");
+        t.Tick(host,22,12,12);
+        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"fan lead does not chatter");
+        t.Tick(host,22,12,3);
+        Check(Device.Same(Device.ReadTable(),Device.Desk),"lead releases on a quiet sensor");
+        t.Tick(host,51,90,1);
+        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"fan lead can rearm");
         Battery(true);t.Start(new Policy(true,true));
         Check(Device.Is(Device.DC,18,28),"battery overrides the host choice");
         Battery(false);t.Start(host);
-        Check(Device.Is(Device.Desk,65,66),"replug resumes the host choice");
+        Check(Device.Is(Device.Desk,65,70),"replug resumes the host choice");
         t.Start(ac);
         Battery(true);t.Start(new Policy(false,true));
         Check(Device.Is(Device.DC,18,28),"battery overrides the daily choice");

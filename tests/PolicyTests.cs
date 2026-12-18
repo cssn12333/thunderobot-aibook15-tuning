@@ -6,10 +6,10 @@ class PolicyTests {
     }
     static void Main(){
         var h=new Heat(true,false);
-        Check(h.PL1==65 && h.PL2==66,"65 W PL1 and unchanged PL2");
+        Check(h.PL1==65 && h.PL2==70,"65 W PL1 and 70 W PL2");
         var cooled=new Heat(true,false);
         for(int j=0;j<900;j++)cooled.Update(78,58,37,41,3680,3900,63,92,1);
-        Check(cooled.PL1==65 && cooled.PL2==66,"15 minutes of cool parallel work no fixed 5 second cut");
+        Check(cooled.PL1==65 && cooled.PL2==70,"15 minutes of cool parallel work no fixed 5 second cut");
         cooled.Update(84,60,39,43,3800,4100,64,89,1);
         Check(cooled.PL1<=50,"slope guard before 90 C");
         for(int j=0;j<60;j++)cooled.Update(77,59,38,43,3470,3730,51,80,1);
@@ -19,13 +19,13 @@ class PolicyTests {
         var chassis=new Heat(true,false);
         chassis.Update(63,58,39,44,2757,2937,0,0,0);
         chassis.Update(80,58,39,45,3152,3317,38,15,1);
-        Check(chassis.PL1==65 && chassis.PL2==66,"observed CHIS 44 to 45 at 80 C with airflow");
+        Check(chassis.PL1==65 && chassis.PL2==70,"observed CHIS 44 to 45 at 80 C with airflow");
         for(int j=0;j<22;j++)chassis.Update(75,59,39,45,3286,3455,37,14,1);
         Check(chassis.PL1==65,"maintain headroom at 45 C without penalizing a stable package");
         chassis.Update(75,59,39,46,3286,3455,37,14,1);
         Check(chassis.PL1==58 && chassis.PL2==60,"warm chassis has a finite 58 W ceiling");
         for(int j=0;j<26;j++)chassis.Update(76,59,39,45,3286,3455,37,14,1);
-        Check(chassis.PL1==65 && chassis.PL2==66,"measured 3300 RPM fan band allows gradual recovery");
+        Check(chassis.PL1==65 && chassis.PL2==70,"measured 3300 RPM fan band allows gradual recovery");
         chassis.Update(76,59,39,45,2850,3000,35,12,1);
         Check(chassis.PL1<=56,"slow fans cancel CHIS allowance");
         var hcase=new Heat(true,false);
@@ -71,7 +71,7 @@ class PolicyTests {
         Check(mobile.PL1==18&&mobile.PL2==28,"battery first");
         var quiet=new Heat(false,false);quiet.Update(91,54,38,39,2600,2820,39,18,2);
         Check(quiet.PL1<=30,"quiet response");
-        foreach(var curve in new[]{Device.Day,Device.Desk,Device.DC}){
+        foreach(var curve in new[]{Device.Day,Device.Desk,Device.DeskLoad,Device.DC}){
             bool safe=curve.Length==130&&curve[9*13+2]==53&&curve[8*13+6]<=99;
             for(int i=1;i<10;i++){
                 int j=i*13;
@@ -80,9 +80,112 @@ class PolicyTests {
             }
             Check(safe,"monotonic fan table and hysteresis");
         }
+        Check(Device.Desk[8*13+2]==47 && Device.Desk[8*13+1]==48 && Device.Desk[9*13+1]==53 && Device.Desk[9*13+2]==53,"host limits sustained fan noise and preserves emergency speed");
+        bool lead=true;
+        for(int j=0;j<130;j++){
+            int f=j%13;
+            if(f==1 || f==2)lead &= Device.DeskLoad[j]>=Device.Desk[j] && (j/13==9 || Device.DeskLoad[j]<=48);
+            else lead &= Device.DeskLoad[j]==Device.Desk[j];
+        }
+        Check(lead && Device.DeskLoad[4*13+2]>=45,"lead curve changes only speed fields while retaining emergency behavior");
         var burst=new Policy(true,false);
-        Check(burst.Hotspot(97,19,2)&&burst.Limit.P<=4000,"local hotspot cap");
-        burst.Hotspot(75,5,6);Check(burst.Limit.P==0,"hotspot release");
+        Check(!burst.Hotspot(97,19,2) && burst.Limit.P==0,"host controls heat by package, not a second P clock cap");
+        burst.Hotspot(75,5,6);Check(burst.Limit.P==0,"host frequency stays open after a hotspot");
+        for(int i=0;i<12;i++)burst.UpdateLive(true,94,48,99,1);
+        Check(burst.Wide && burst.Limit.P==0,"no P clock clamp during a parallel job");
+        bool serialOpen=true;
+        for(int i=0;i<18;i++){
+            burst.UpdateLive(true,i<4?96:87,38,14,1);
+            serialOpen &= !burst.Hot && burst.Limit.P==0 && burst.Limit.E==0;
+        }
+        Check(serialOpen && !burst.Wide,"warm parallel to single handover stays uncapped");
+        var crossing=new Heat(true,false);
+        crossing.Update(95,62,40,45,4100,4300,45,20,3);
+        Check(crossing.PL1==40 && crossing.PL2==42,"sustained local heat still limits the package");
+        crossing.Update(79,61,40,44,4050,4210,29,15,1);
+        Check(crossing.PL2==42,"serial recovery confirms cooldown first");
+        crossing.Update(78,61,40,44,4050,4210,29,15,1);
+        Check(crossing.PL1==40 && crossing.PL2==50,"short serial budget returns separately from PL1");
+        var tail=new Heat(true,false);
+        tail.Update(95,63,39,44,3650,3800,23,5,4);
+        Check(tail.PL1==48,"stale EC heat after load cannot trigger extra package cut");
+        var fullFan=new Heat(true,false);
+        fullFan.Update(89,64,39,46,4500,4680,49,98,1);
+        Check(fullFan.PL1>=50,"cooling airflow alone is not a thermal fault");
+        fullFan.Update(94,64,39,46,4500,4680,50,98,1);
+        Check(fullFan.PL1<=48,"thermal backoff independent of fan target");
+        for(int j=0;j<22;j++)fullFan.Update(91,64,39,46,4290,4510,48,98,1);
+        Check(fullFan.PL1>50 && fullFan.PL1<=58,"full load recovers beyond the former ceiling with feedback");
+        var air=new Heat(true,false);
+        for(int j=0;j<45;j++)air.Update(85,60,39,44,4420,4570,62,99,1);
+        Check(air.PL1==65 && air.PL2==70,"strong airflow permits a steady 65 W at 85 C");
+        air.Update(88,61,39,44,4470,4600,64,99,1);
+        Check(air.PL1==60 && air.PL2==65,"steady 60 W when warm with fast fans");
+        air.Update(90,62,39,45,4580,4680,60,99,1);
+        Check(air.PL1==58 && air.PL2==58,"no extra PL2 boost once warm");
+        air.Update(93,64,39,46,4700,4790,57,99,1);
+        Check(air.PL1==55,"strong fans allow measured parallel headroom at 93 C");
+        air.Update(95,64,39,46,4700,4790,54,99,1);
+        Check(air.PL1==50,"95 C stops any upward step");
+        air.Update(96,64,39,46,4700,4790,50,99,1);
+        Check(air.PL1==49 && air.PL2==49,"a brief 96 C sample trims the budget with verified airflow");
+        air.Update(96,64,39,46,4700,4790,49,99,2);
+        Check(air.PL1<=46,"persistent heat precedes airflow allowance");
+        var slowUp=new Heat(true,false);
+        slowUp.Update(96,64,39,46,4050,4120,49,99,1);
+        Check(slowUp.PL2<=46,"no brief allowance without both fans");
+        var late=new Heat(true,false);
+        late.Update(95,64,39,47,4700,4780,50,99,1);
+        late.Update(96,64,39,47,4700,4780,50,99,3);
+        for(int j=0;j<40;j++)late.Update(92,64,39,47,4700,4780,48,99,1);
+        Check(late.PL1==50 && late.PL2==50,"warm chassis limits recovery to 50 W");
+        late.Update(94,64,39,48,4700,4780,50,99,1);
+        Check(late.PL1<=48,"higher chassis reading still revokes the extra margin");
+        var skin=new Heat(true,false);
+        skin.Update(85,63,39,47,4700,4780,60,99,1);
+        Check(skin.PL1<=50,"hot chassis precludes the wide budget");
+        var lowAir=new Heat(true,false);
+        lowAir.Update(93,62,39,45,4200,4720,57,99,1);
+        Check(lowAir.PL1<=48,"both fans must supply airflow");
+        var weak=new Heat(true,false);
+        weak.Update(94,62,39,45,4400,4670,-1,99,1);
+        Check(weak.PL1<=48,"unknown watts cannot enable the wide budget");
+        var emergency=new Heat(true,false);
+        emergency.Update(100,65,39,46,4600,4700,57,99,1);
+        for(int j=0;j<18;j++)emergency.Update(84,60,39,43,4500,4600,25,98,1);
+        Check(emergency.PL2<=26,"airflow cannot bypass emergency cooldown");
+        fullFan.Update(98,65,39,46,4480,4670,50,99,1);
+        Check(fullFan.PL1<=42,"high temperature overrides fast fans");
+        fullFan.Update(100,65,39,46,4480,4670,48,99,1);
+        for(int j=0;j<20;j++)fullFan.Update(71,61,39,43,3910,4200,16,14,1);
+        Check(fullFan.PL1<=24&&fullFan.PL2<=26,"rapid single-thread recovery blocked after a critical temperature");
+        var warmTail=new Heat(true,false);
+        warmTail.Update(94,64,39,46,4450,4600,48,99,1);
+        warmTail.Update(91,63,39,46,4450,4600,38,13,1);
+        Check(warmTail.Effective1==34 && warmTail.Effective2==36,"anticipate residual package heat without a frequency cap");
+        warmTail.Update(96,62,39,46,4450,4600,36,10,1);
+        Check(warmTail.Effective1==31 && warmTail.Effective2==33,"hot single thread backs off before an emergency");
+        warmTail.Update(89,62,39,45,4450,4600,33,9,1);
+        Check(warmTail.Effective1==36 && warmTail.Effective2==38,"short thermal hysteresis");
+        warmTail.Update(87,62,39,45,4450,4600,33,9,1);
+        Check(warmTail.Effective1==warmTail.PL1 && warmTail.Effective2==warmTail.PL2,"cool reading releases the temporary limit");
+        warmTail.Update(94,62,39,45,4450,4600,42,12,1);
+        warmTail.Update(91,62,39,45,4450,4600,41,93,1);
+        Check(warmTail.Effective1==warmTail.PL1 && warmTail.Effective2==warmTail.PL2,"return to parallel workloads immediately");
+        warmTail.Update(100,62,39,45,4450,4600,31,12,1);
+        Check(warmTail.Effective1==24 && warmTail.Effective2==26,"critical temperature overrides temporary serial control");
+        var powerFault=new Heat(true,false);
+        powerFault.CheckAdapter(true,3);
+        powerFault.Update(74,59,38,43,3620,3860,28,16,1);
+        for(int j=0;j<29;j++){powerFault.CheckAdapter(false,1);powerFault.Update(74,59,38,43,3620,3860,28,16,1);}
+        Check(powerFault.PL1<=40 && powerFault.PL2<=42,"fast recovery cannot bypass adapter cooldown");
+        bool fastTable=true;
+        for(int j=1;j<10;j++){
+            fastTable &= Device.Desk[j*13+3]==1 && Device.Desk[j*13+4]==1;
+            fastTable &= Device.Day[j*13+4]==(j<=6?5:3) && Device.DC[j*13+4]==(j<=6?5:3);
+        }
+        Check(fastTable,"fast EC timer pair on host only");
+        Check(Device.Desk[5*13+6]<=85 && Device.Desk[6*13+2]>=40 && Device.Desk[7*13+1]<=46,"host fan ramp starts before heat cuts");
         var study=new Heat(false,false);
         study.Update(67,54,38,40,2450,2610,35,24,2,false);
         Check(study.PL2==35 && !study.Assisting,"background task does not get interactive budget");
@@ -131,7 +234,7 @@ class PolicyTests {
         for(int i=0;i<4;i++)localHeat.Update(72,53,34,38,2850,3000,18,10,1);
         Check(localHeat.PL1<=50,"brief cool period after hotspot keeps margin");
         for(int i=0;i<8;i++)localHeat.Update(72,53,34,38,2850,3000,18,10,1);
-        Check(localHeat.PL1==65 && localHeat.PL2==66,"cool host gets full burst after hold");
+        Check(localHeat.PL1==65 && localHeat.PL2==70,"cool host gets full burst after hold");
         for(int i=0;i<6;i++)localHeat.Update(94,56,37,39,3500,3600,48,92,1);
         Check(localHeat.PL1==48,"all-core load uses original thermal curve");
         var retry=new Heat(true,false);retry.Update(98,61,39,41,3500,3800,51,92,1);
