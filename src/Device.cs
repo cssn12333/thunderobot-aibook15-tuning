@@ -139,14 +139,24 @@ internal static class Device {
     public static readonly byte[] Day=Curve(
         new int[]{18,18,20,23,26,29,32,38,46,53},new int[]{57,66,73,79,84,88,91,94,97,120},
         new int[]{39,42,46,50,54,58,62,66,70,120});
-    public static readonly byte[] Desk=Curve(
+    public static readonly byte[] Desk54=Curve(
         new int[]{18,21,25,29,33,37,41,45,47,53},new int[]{62,69,75,79,82,85,89,93,99,120},
         new int[]{40,44,48,52,56,60,64,68,72,120},true);
+    // Exact v5.4 tables are recognized only for recovery. Do not accept
+    // partial matches from an unknown OEM curve.
+    public static readonly byte[] DeskLoad54=HighAir(Desk54);
+    public static readonly byte[] Desk=HostCurve();
+    static byte[] HostCurve(){
+        byte[] b=(byte[])Desk54.Clone();
+        // The EC can promote at equality. The v5.4 value 99 gives >98 C.
+        b[9*13+5]=93;
+        return b;
+    }
     // A short host-only lead at the start of heavy work. Preserve every
     // temperature and timing byte. The EC retains autonomous speed control.
-    public static readonly byte[] DeskLoad=HighAir();
-    static byte[] HighAir(){
-        byte[] b=(byte[])Desk.Clone();
+    public static readonly byte[] DeskLoad=HighAir(Desk);
+    static byte[] HighAir(byte[] source){
+        byte[] b=(byte[])source.Clone();
         for(int i=2;i<8;i++){
             int rpm=i==2?40:i==3?43:i<6?45:47;
             b[i*13+1]=(byte)(rpm+1);
@@ -154,7 +164,17 @@ internal static class Device {
         }
         return b;
     }
-    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad);}
+    // At high temperature the EC may still be walking through the lower
+    // rows. Give every row the same highest verified target during this hold.
+    public static readonly byte[] DeskHot=HotAir();
+    static byte[] HotAir(){
+        byte[] b=(byte[])DeskLoad.Clone();
+        for(int j=0;j<130;j+=13)b[j+1]=b[j+2]=53;
+        return b;
+    }
+    public static bool HostTable(byte[] b){
+        return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot)||Same(b,Desk54)||Same(b,DeskLoad54);
+    }
     public static readonly byte[] DC=Curve(
         new int[]{0,18,18,20,23,26,31,38,46,53},new int[]{54,65,72,78,83,87,91,94,97,120},
         new int[]{35,39,44,48,52,57,62,66,70,120});

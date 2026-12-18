@@ -5,20 +5,14 @@ using System;
 internal sealed class Heat {
     public readonly bool Host,DC;
     public int PL1,PL2;
-    // A hot parallel job can leave a single busy core at the thermal trip
-    // point even below 40 W package power. Keep this independent of PL1
-    // recovery so that it cannot carry over into the next parallel job.
-    int residual,serialLimit;
-    public int Effective1 {get{return serialLimit>0?Math.Min(PL1,serialLimit):PL1;}}
-    public int Effective2 {get{return serialLimit>0?Math.Min(PL2,serialLimit+2):PL2;}}
-    int recovery,light,hot,localHeat,stalled,seconds;
+    int recovery,light,stalled,seconds;
     int assist,delay,previousTemp;
     public bool Assisting {get{return assist>0;}}
     public Heat(bool host,bool dc) {
         Host=host&&!dc; DC=dc;
         Reset();
     }
-    void Reset(){ PL1=DC?18:Host?HostLimit:33;PL2=DC?28:Host?HostPeak:46;recovery=hot=localHeat=light=seconds=assist=0; }
+    void Reset(){ PL1=DC?18:Host?HostLimit:33;PL2=DC?28:Host?HostPeak:46;recovery=light=seconds=assist=0; }
     void Cut(int a,int b){
         // Re-observing a looser ceiling must not cancel an ongoing recovery.
         if(PL1>a || PL2>b)recovery=0;
@@ -26,24 +20,18 @@ internal sealed class Heat {
     }
     public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,bool interacting=false){
         if(Host){
-            residual=busy>=60 && temp>=85?15:Math.Max(0,residual-step);
-            if(busy>=40 || temp<=87)serialLimit=0;
-            else if(temp>=96)serialLimit=31;
-            else if(temp>=94 || (temp>=90 && residual>0 && (cpuCase>=60 || body>=45)))serialLimit=34;
-            else if(serialLimit>0)serialLimit=36;
+            HostBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step);
+            return;
         }
         bool steep=previousTemp>0 && temp>=76 && temp-previousTemp>=7;
-        int rise=previousTemp>0?temp-previousTemp:0;
         previousTemp=temp;
         seconds+=step;
-        bool easy=temp<=76 && cpuCase<65 && body<45 && wifi<55 && (w<0?busy<18:w<(DC?12:Host?35:24));
+        bool easy=temp<=76 && cpuCase<65 && body<45 && wifi<55 && (w<0?busy<18:w<(DC?12:24));
         light=easy?light+step:0;
-        hot=temp>=96?hot+step:0;
-        localHeat=Host && temp>=93 && busy<47 && (w>=33 || w<0)?localHeat+step:0;
         stalled=(temp>=83 && (fan1<1000||fan2<1000))?stalled+step:0;
         // Refresh the short budget on demand instead of leaving it at 35 W
         // throughout a session with a moderately busy desktop.
-        if(!DC && !Host){
+        if(!DC){
             delay=Math.Max(0,delay-step);
             if(assist>0){
                 assist=Math.Max(0,assist-step);
@@ -54,10 +42,8 @@ internal sealed class Heat {
             }
         }
         if(temp>=100 || cpuCase>=76 || wifi>=65 || body>=58 || stalled>=6){
-            if(Host){inhibit=hold=24;serialCool=recovery=0;}
             Cut(DC?15:24,DC?18:26);return;
         }
-        if(Host){HostBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step,rise);return;}
         if(light>=4){Reset();return;}
         if(DC){
             if(temp>=90||cpuCase>=66||body>=49)Cut(15,18);
@@ -79,137 +65,58 @@ internal sealed class Heat {
             return;
         }
     }
-    // The cool host may request up to 65 W sustained and 70 W transient.
-    // Never force the package to consume a minimum amount of power.
+    // Only the AC host uses these limits. The CPU channel is the EC reading,
+    // not a core DTS setpoint. No firmware temperature registers are changed.
     const int HostLimit=65,HostPeak=70;
-    int hold,auxDrain,inhibit,serialCool;
+    public const int FanAbove=98, BackoffAt=102;
+    int hold,auxDrain,poorAir,over;
     public void CheckAdapter(bool discharging,int secondsOnAC){
-        if(!Host)return;
-        auxDrain=discharging?Math.Min(30,auxDrain+secondsOnAC):0;
+        if(Host)auxDrain=discharging?Math.Min(30,auxDrain+secondsOnAC):0;
     }
-    void ParallelBudget(int temp,int cpuCase,int body,int step,int rise){
-        int budget=temp>=95?50:temp>=94?52:temp>=92?55:temp>=90?58:temp>=87?60:HostLimit;
-        if(body>=46 || cpuCase>=65)budget=Math.Min(budget,58);
-        // A 47 C chassis reading was common after the second minute.
-        // Keep the 50 W chassis ceiling but allow recovery up to it.
-        if(body>=47 || hold>0)budget=Math.Min(budget,50);
-        if(rise>=4 && temp>=88){
-            budget=Math.Min(budget,temp>=93?48:52);hold=Math.Max(hold,4);
-        }
-        int peak=temp>=90 || hold>0?budget:Math.Min(HostPeak,budget+5);
-        if(PL1>budget || PL2>peak){Cut(budget,peak);recovery=0;return;}
-        if(temp>=95 || rise>=2 || PL1>=budget){recovery=0;return;}
-        recovery+=step;
-        // Re-evaluate every step against actual temperature, including case heat.
-        if(recovery>=(temp>=94?8:temp>=91?4:3)){
-            PL1=Math.Min(budget,PL1+(PL1<48 || temp<88?2:1));
-            PL2=Math.Min(peak,PL1+(temp>=90 || hold>0?0:5));recovery=0;
-        }
+    void Protect(int sustained,int peak,int cooldown){
+        Cut(sustained,peak);
+        hold=Math.Max(hold,cooldown);
+        recovery=0;
     }
-    void HostBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,int step,int rise){
+    void HostBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,int step){
         hold=Math.Max(0,hold-step);
-        inhibit=Math.Max(0,inhibit-step);
-        bool serial=step>0 && busy<35 && w>=0 && w<46 && temp<=84 && cpuCase<=65 && body<=46
-            && wifi<54 && f1>=3200 && f2>=3400 && auxDrain==0 && rise<4;
-        serialCool=serial?Math.Min(serialCool+step,12):0;
-        if(f1<1200 || f2<1200){
-            Cut(temp>=83?24:42,temp>=83?26:45);inhibit=hold=16;recovery=0;return;
+        // A high fan speed is desired. Give both rotors time to reach speed.
+        int slower=Math.Min(f1,f2);
+        poorAir=temp>FanAbove && slower<4000 ? (poorAir==0?1:Math.Min(8,poorAir+step)) : 0;
+        bool idle=temp<=78 && cpuCase<65 && body<=46 && wifi<55 &&
+            (w<0?busy<18:w<36) && busy<40 && auxDrain==0 && slower>=1200;
+        light=idle?Math.Min(5,light+step):0;
+        // These independent faults may only tighten the thermal decision.
+        if(auxDrain>=3)Protect(40,42,30);
+        if(slower<1200){
+            if(temp>=83)Protect(24,26,16);
+            else Protect(42,45,16);
         }
-        if(auxDrain>=3){
-            Cut(40,42);inhibit=hold=30;recovery=0;return;
-        }
-        if(localHeat>=3){Cut(40,42);hold=Math.Max(hold,15);recovery=0;return;}
-        bool strong=step>0 && busy>=60 && w>=0 && f1>=4250 && f2>=4400 && f1<4850 && f2<4850
-            && cpuCase<=65 && body<=47 && wifi<=52 && auxDrain==0 && inhibit==0 && PL1>=40;
-        if(temp>=98 || hot>=5 || f2>=5000 || f1>=5000 || body>=52 || cpuCase>=72 || wifi>=60){
-            Cut(42,43);hold=Math.Max(hold,20);recovery=0;return;
-        }
-        if(temp==96 && strong && rise<=2 && hot<3){
-            Cut(49,49);recovery=0;return;
-        }
-        if(temp>=96 || f2>=4900 || f1>=4900 || body>=49 || cpuCase>=69 || wifi>=57){
-            Cut(46,46);hold=Math.Max(hold,12);recovery=0;return;
-        }
-        bool ramp=f1<3000 || f2<3150;
-        if(temp>=92 && ramp){Cut(44,46);hold=Math.Max(hold,10);recovery=0;return;}
-        // Only use the wider parallel budget with measured airflow on both fans.
-        // Do not treat a delayed EC reading from a previous workload as headroom.
-        if(strong){
-            ParallelBudget(temp,cpuCase,body,step,rise);
-            return;
-        }
-        if(temp>=93){Cut(48,48);hold=Math.Max(hold,9);recovery=0;return;}
-        // Avoid a second penalty when a hot parallel job has already finished.
-        // Permit short serial bursts only after two cool readings. Fault and
-        // adapter cooldowns cannot use the fast path.
-        if(serialCool>=2 && inhibit==0 && PL1>=40 && PL2<50)PL2=50;
+        if(poorAir>=8)Protect(40,42,12);
+        if(body>=58 || cpuCase>=76 || wifi>=65)Protect(24,26,24);
+        else if(body>=52 || cpuCase>=72 || wifi>=60)Protect(42,43,20);
+        else if(body>=49 || cpuCase>=69 || wifi>=57)Protect(46,46,12);
 
-        // Let a cold, adequately cooled system keep PL1 even through long work.
-        // Open only after checking all sensors. Protect a warm or fast-rising package.
-        bool cool=temp<=76 && cpuCase<=61 && body<=44 && wifi<=52 && f1>=1600 && f2>=1600 && f1<4200 && f2<4200;
-        if(step==0){
-            if(!cool)Cut(56,60);
-        }else if(hold==0 && inhibit==0 && light>=5 && cool && auxDrain==0 && w>=0){
-            Reset();return;
-        }
-        bool partial=busy<52;
-        bool fast=rise>=5 && temp>=82;
-        // On this machine CHIS oscillates between 44 and 45 C even with
-        // the CPU below 80 C and the fans already up. Qualify that band
-        // with actual airflow and the other three temperature sensors.
-        bool airflow=!ramp && temp<=80 && cpuCase<=61 && wifi<=52 && f1<=4200 && f2<=4200;
-        int target=HostLimit,peak=HostPeak;
-        if(temp>=90 || body>=47 || cpuCase>=66 || wifi>=55){
-            target=50;peak=52;
-        }else if(temp>=87 || (body>=46 && !airflow) || cpuCase>=65 || f2>4250 || f1>4250){
-            target=53;peak=55;
-        }else if(temp>=84 || (body>=45 && !airflow) || cpuCase>=63 || wifi>52){
-            target=56;peak=58;
-        }else if(body>=46){
-            target=58;peak=60;
-        }else if(temp>=81 || cpuCase>=62){
-            target=60;peak=62;
-        }
-        if(step>0 && (w<0 || (ramp && (w>=48 || busy>=40)))){
-            target=Math.Min(target,50);peak=Math.Min(peak,52);
-        }else if(step>0 && (w>=50 || busy>=48) && (f1<3350 || f2<3500)){
-            target=Math.Min(target,56);peak=Math.Min(peak,58);
-        }
-        if(fast || (partial && temp>=85 && w>=44)){
-            target=Math.Min(target,partial?46:50);
-            peak=Math.Min(peak,partial?48:52);
-            hold=Math.Max(hold,5);
-        }
-        if(hold>0 || inhibit>0){target=Math.Min(target,50);peak=Math.Min(peak,52);}
-        if(inhibit>0){Cut(target,peak);recovery=0;return;}
-        if(PL1>target || PL2>peak){Cut(target,peak);return;}
-        if(step==0 || PL1>=target || rise>=3 || w<0 || auxDrain!=0){
-            recovery=0;return;
-        }
-        // Retain the old heat-soaked limit. Above 50 W require measured
-        // airflow and progressively more room before raising a warm limit.
-        if(PL1<40){
-            if(temp<=82 && !ramp && cpuCase<66 && body<46 && stalled==0){
-                recovery+=step;
-                if(recovery>=5){PL1=42;PL2=44;recovery=0;}
-            }else recovery=0;
+        // On first contact lower both windows, then follow sustained heat
+        // in small steps. Never wait for a fan to catch up at the trip point.
+        if(temp>=BackoffAt){
+            over=over==0?1:Math.Min(12,over+Math.Max(1,step));
+            if(temp>=105)Protect(24,26,24);
+            else if(temp>=104 || over>=12)Protect(over>=12?32:42,over>=12?33:43,8);
+            else {
+                int target=Math.Min(temp>=103?54:60,Math.Max(40,PL1-(temp>=103?4:2)));
+                Protect(target,target,2);
+            }
             return;
         }
-        int ceiling=Math.Min(target,temp>=90?48:temp>=87?50:temp>=84?53:temp>=81?56:temp>=79?60:HostLimit);
-        if(ramp)ceiling=Math.Min(ceiling,temp<=83?48:PL1);
-        if(!cool && (!airflow || f1<3200 || f2<3400))ceiling=Math.Min(ceiling,56);
-        // A spinning fan is evidence of cooling, not an instruction to
-        // throttle. Keep the emergency, battery and skin safeguards above.
-        bool flowing=f1>=4050 && f2>=4250 && cpuCase<=65 && body<=46 && wifi<=52
-            && busy>=60 && w>=0 && temp<=92 && hold==0 && inhibit==0;
-        if(flowing)ceiling=Math.Min(target,temp>=90?50:temp>=87?52:54);
-        if(cpuCase>=67 || body>=48 || f2>=4850 || PL1>=ceiling){recovery=0;return;}
+        over=0;
+        if(hold>0 || auxDrain>0 || temp>100 || step<=0){recovery=0;return;}
+        if(light>=5){Reset();return;}
+        if(PL1==HostLimit && PL2==HostPeak)return;
         recovery+=step;
-        if(recovery>=(ramp?10:6)){
-            PL1=Math.Min(PL1+(PL1>=48 && temp>=87?1:2),ceiling);
-            PL2=PL1==HostLimit?Math.Min(HostPeak,peak):PL1<=50?PL1:Math.Min(PL1+2,peak);
-            if(serialCool>=2 && inhibit==0)PL2=Math.Max(PL2,Math.Min(peak,50));
-            recovery=0;
-        }
+        if(recovery<(temp>=99?5:temp>=94?3:2))return;
+        recovery=0;
+        PL1=Math.Min(HostLimit,PL1+(temp>=94?1:temp>=86?2:4));
+        PL2=Math.Max(PL2,Math.Min(HostPeak,PL1+(temp>=99?0:temp>=94?2:5)));
     }
 }

@@ -10,7 +10,7 @@ internal sealed class Thermal {
     public bool Assisting{get{return Active && curve!=null && curve.Assisting;}}
     public int Temp,Case,Wifi,Body,F1,F2,A,B;
     public string Reason="等待驱动";
-    int originalMode,lastChange,row,attempt,tries,leadSeconds;
+    int originalMode,lastChange,row,attempt,tries,leadSeconds,airHold;
     byte[] baseline,applied;
     int[] stock;
     Heat curve;
@@ -75,9 +75,9 @@ internal sealed class Thermal {
             throw new Exception("传感器读数异常");
     }
     const int ParallelPeak=24;
-    int Target1 {get{return dc?Math.Min(curve.PL1,(stock[0]-32768)/8):curve.Effective1;}}
+    int Target1 {get{return dc?Math.Min(curve.PL1,(stock[0]-32768)/8):curve.PL1;}}
     int Target2(bool wide){
-        if(!dc)return curve.Effective2;
+        if(!dc)return curve.PL2;
         int allowed=Math.Min(curve.PL2,(stock[1]-32768)/8);
         return wide?Math.Min(ParallelPeak,allowed):allowed;
     }
@@ -86,7 +86,7 @@ internal sealed class Thermal {
         if(x==A&&y==B)return;
         if(dc!=OnBattery())throw new Exception("电源正在切换");
         Device.SetLimits(x,y);A=x;B=y;
-        Install.Log(String.Format("PL {0}/{1} W  CPU {2} C  CPUS {3} C  RPM {4}/{5}",A,B,Temp,Case,F1,F2));
+        Install.Log(String.Format("PL {0}/{1} W  CPU {2} C  CPUS {3} C  RPM {4}/{5}  CHIS {6} C  WLAS {7} C",A,B,Temp,Case,F1,F2,Body,Wifi));
     }
     public static void Recover(){
         try{
@@ -169,9 +169,10 @@ internal sealed class Thermal {
                 if(dc!=OnBattery())return;
                 curve=new Heat(p.Host,dc);
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,0,0,0);
-                byte[] next=dc?Device.DC:p.Host?Device.Desk:Device.Day;
+                airHold=p.Host && Temp>Heat.FanAbove?8:0;
+                byte[] next=dc?Device.DC:p.Host?(airHold>0?Device.DeskHot:Device.Desk):Device.Day;
                 Active=true; A=B=0;row=leadSeconds=0;
-                if(!p.Host)SetBudget();
+                if(!p.Host || (Target1*8+32768<=cur[0] && Target2(false)*8+32768<=cur[1]))SetBudget();
                 Device.SetTable(next);applied=next;
                 SetBudget();Reason="";tries=attempt=lastChange=0;
                 Install.Log("EC 130 字节回读通过  "+(dc?"DC":p.Host?"主机":"日用"));
@@ -191,18 +192,21 @@ internal sealed class Thermal {
         if(dc || disabled || !Active || transition!=null || !Device.HostTable(applied))return;
         if((busy>=60 && watts>=42) || (busy>=80 && watts>=30))leadSeconds=14;
         else leadSeconds=Math.Max(0,leadSeconds-step);
-        bool high=Device.Same(applied,Device.DeskLoad);
-        if((leadSeconds>0)==high || (high && (Temp>=86 || busy>=48)))return;
+        bool hot=Device.Same(applied,Device.DeskHot);
+        airHold=Temp>Heat.FanAbove?8:Math.Max(0,airHold-step);
+        bool max=airHold>0 || (hot && Temp>93);
+        bool lead=leadSeconds>0 || ((hot || Device.Same(applied,Device.DeskLoad)) && (Temp>=86 || busy>=48));
+        byte[] next=max?Device.DeskHot:lead?Device.DeskLoad:Device.Desk;
+        if(Device.Same(applied,next))return;
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
         int[] pl=Device.Limits();
         if(pl[0]!=32768+8*A || pl[1]!=32768+8*B || !Device.Same(Device.ReadTable(),applied)){
             Stop(); Reason="外部控制已接管"; disabled=true;return;
         }
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
-        byte[] next=high?Device.Desk:Device.DeskLoad;
         Device.SetTable(next);
         applied=next;row=0;
-        Install.Log(high?"主机风扇恢复常规曲线":"主机并行负载提前升速");
+        Install.Log(max?"主机高温双风扇目标 5300 RPM":lead?"主机并行负载提前升速":"主机风扇恢复常规曲线");
     }
     public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));

@@ -52,5 +52,31 @@ class PowerIOTests {
         Init(Device.Factory);Device.failAt=1;bool rejected=false;
         try{Device.RepairFactoryAC(()=>true);}catch(IOException){rejected=true;}
         Check(rejected && Device.IsSplitResume(),"failed correction is reported and leaves split unchanged");
+        foreach(var prev in new[]{Device.Desk,Device.DeskLoad,Device.DeskHot}){
+            foreach(var next in new[]{Device.Desk,Device.DeskLoad,Device.DeskHot}){
+                Init(prev);
+                Device.SetTable(next);
+                Check(Device.Same(Device.ReadTable(),next),"exact 130-byte fan readback");
+                int count=Device.writes;
+                if(prev==next)Check(count==0,"no writes to an active curve");
+                else {
+                    bool restored=count>0;
+                    for(int i=1;i<=count;i++){
+                        Init(prev);Device.failAt=i;
+                        bool failed=false;
+                        try{Device.SetTable(next);}catch(IOException){failed=true;}
+                        restored &= failed && Device.Same(Device.ReadTable(),prev);
+                    }
+                    Check(restored,"each failed fan write recovers the exact prior table");
+                }
+            }
+        }
+        Init(Device.Factory);Device.mem[3,164]=0xE0;Device.mem[3,165]=0x81;
+        Device.SetLimits(65,70);Device.SetLimits(60,60);
+        Check(Match(60,60),"first 102 C cut crosses byte boundary with factory timing intact");
+        Device.SetLimits(58,58);Device.SetLimits(24,26);
+        Check(Match(24,26),"emergency step preserves both windows");
+        Device.SetLimits(65,70);
+        Check(Match(65,70),"return from emergency supports full host budget");
     }
 }

@@ -12,8 +12,8 @@ namespace System.Windows.Forms {
 static class Install { public static void Log(string s){} }
 static class Device {
     public sealed class DriverUnavailable : System.IO.IOException {}
-    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DC=Table(23),Quiet=Table(24),Other=Table(25);
-    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad);}
+    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot);}
     static byte[] Table(byte id){
         var b=new byte[130];
         for(int i=0;i<10;i++){b[i*13]=(byte)i;b[i*13+1]=id;}
@@ -28,8 +28,8 @@ static class Device {
     public static void Verify(){}
     public static int Mode(){probes++;if(offline)throw new DriverUnavailable();return mode;}
     public static bool MaxFan(){return force;}
-    public static int Temp(int i){return i==0?64:37;}
-    public static int Fan(int i){return 2000;}
+    public static int temp=64,fan=2000,body=37,tableWrites; public static int Temp(int i){return i==0?temp:i==3?body:37;}
+    public static int Fan(int i){return fan;}
     public static bool matchingWords=true;
     public static int repairCount;
     public static bool IsSplitResume(){return matchingWords && !locked && limits[0]==0x8168 && limits[1]==0x80E0;}
@@ -49,7 +49,7 @@ static class Device {
     public static void Restore(int[] old){limits=old;}
     public static bool Same(byte[] a,byte[] b){return a==b;}
     public static byte[] ReadTable(){return current;}
-    public static void SetTable(byte[] t){current=t;}
+    public static void SetTable(byte[] t){current=t;tableWrites++;}
     public static bool CheckRow(byte[] t,int i){return Same(t,current);}
     public static bool Is(byte[] t,int a,int b){return Same(t,current)&&limits[0]==32768+a*8&&limits[1]==32768+b*8;}
 }
@@ -115,6 +115,52 @@ class TransitionTests {
         sleep.Start(dc);Battery(false);sleep.Start(host);
         Check(!sleep.Active && Device.Is(Device.Factory,18,28),"third-party 18/28 is not proof of AC ownership");
         Device.SetLimits(45,60);
+        var highest=new Thermal();
+        Device.temp=98;Device.fan=4780;
+        highest.Start(host);
+        highest.Tick(host,63,99,1);
+        Check(Device.Is(Device.DeskLoad,65,70),"98 C keeps lead curve and both power windows");
+        Device.temp=99;
+        highest.Tick(host,64,99,1);
+        Check(Device.Is(Device.DeskHot,65,70),"99 C requests highest row at every level");
+        int written=Device.tableWrites;
+        Device.fan=5310;
+        for(int temp=100;temp<=101;temp++){
+            Device.temp=temp;
+            for(int i=0;i<12;i++)highest.Tick(host,65,100,1);
+            Check(Device.Is(Device.DeskHot,65,70),"keep 65 W with high fans through "+temp);
+        }
+        highest.Tick(host,32,10,1);
+        Check(Device.Is(Device.DeskHot,65,70),"no early single-thread cap on actual write path");
+        Device.temp=102;highest.Tick(host,65,100,1);
+        Check(Device.Is(Device.DeskHot,60,60),"102 C writes both power windows");
+        Device.temp=101;highest.Tick(host,60,99,2);
+        Check(Device.Is(Device.DeskHot,60,60),"101 C after contact holds without restart");
+        Device.temp=96;highest.Tick(host,56,99,9);
+        Check(Device.tableWrites==written,"stay on max curve during hysteresis without repeated writes");
+        Device.temp=93;highest.Tick(host,54,96,1);
+        Check(Device.Same(Device.ReadTable(),Device.DeskLoad),"leave maximum once safe but keep parallel lead");
+        Device.temp=71;highest.Tick(host,18,12,15);
+        Check(Device.Is(Device.Desk,65,70),"quiet after hot work");
+        Device.temp=99;highest.Tick(host,26,9,1);
+        Check(Device.Is(Device.DeskHot,65,70),"short hotspot also raises fans");
+        Device.temp=73;highest.Tick(host,19,11,7);
+        Check(Device.Same(Device.ReadTable(),Device.DeskHot),"eight seconds minimum fan hold");
+        highest.Tick(host,19,11,1);
+        Check(Device.Is(Device.Desk,65,70),"brief peak cannot latch fan high");
+        Device.temp=102;highest.Start(host);
+        Check(Device.Is(Device.DeskHot,60,60),"hot start applies both limits before first timer tick");
+        Device.temp=105;highest.Tick(host,59,90,1);
+        Check(Device.Is(Device.DeskHot,24,26),"stronger backoff at 105");
+        Battery(true);Device.temp=64;highest.Start(dc);
+        Check(Device.Is(Device.DC,18,28),"battery overrides highest curve");
+        Battery(false);Device.temp=100;highest.Start(host);
+        Check(Device.Is(Device.DeskHot,65,70),"hot replug uses highest curve");
+        Device.temp=64;highest.Start(ac);
+        Check(Device.Is(Device.Day,30,32),"daily profile replaces highest curve and respects its high fan limit");
+        Device.temp=100;highest.Start(host);highest.Stop();
+        Check(Device.Is(Device.Factory,45,60),"release from highest curve restores factory pair");
+        Device.temp=64;Device.fan=2000;
         var t=new Thermal();
         t.Start(host);Check(Device.Is(Device.Desk,65,70),"cold host");
         t.Tick(host,50,82,1);
