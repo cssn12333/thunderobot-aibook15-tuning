@@ -15,6 +15,28 @@ internal sealed class Thermal {
     int[] stock;
     Heat curve;
     bool dc,disabled,driverPending;
+    Stopwatch lastRepair;
+    bool repairedOnDC;
+    // This process can leave its own DC limits in place when sleeping. Only
+    // reclaim them with the expected full table, both limits and timing intact.
+    int[] suspendedDC;
+    static bool Balance(int[] pl){return pl!=null && pl[0]==32768+360 && pl[1]==32768+480;}
+    // The observed 45/28 W combination is the only malformed register
+    // pair eligible for recovery. A new supply transition permits one repair.
+    bool RepairSplit(Policy p,byte[] table){
+        if(p.DC!=OnBattery() || !Device.IsSplitResume())return false;
+        if(lastRepair!=null && lastRepair.Elapsed.TotalSeconds<60)return false;
+        bool factory=Device.Same(table,Device.Factory);
+        bool ourDC=Active && originalMode==0 && Device.Same(applied,Device.DC) && Device.Same(table,applied);
+        if(!(factory||ourDC) || Device.Mode()!=0 || Device.MaxFan())return false;
+        bool done=p.DC ? Device.RepairBattery(()=>OnBattery(),table)
+                        : factory && Device.RepairFactoryAC(()=>!OnBattery());
+        if(done){
+            lastRepair=Stopwatch.StartNew();repairedOnDC=p.DC;
+            Install.Log(p.DC?"离电唤醒 45/28 已降至 18/28 W":"插电唤醒 45/28 已恢复原厂 45/60 W");
+        }
+        return done;
+    }
     // A power transition can be followed by a delayed firmware reload. Check once,
     // only after a supply change/resume, and only accept a matching factory state.
     Stopwatch transition;
@@ -26,6 +48,7 @@ internal sealed class Thermal {
         int mode=Device.Mode();
         if(Device.MaxFan() || (mode!=0 && !(mode==3 && p.DC)))return;
         var table=Device.ReadTable();
+        if(RepairSplit(p,table)){Start(p);return;}
         var cur=Device.Limits();
         bool same=Device.Same(table,applied);
         if(mode==originalMode && same && cur[0]==32768+A*8 && cur[1]==32768+B*8)return;
@@ -73,7 +96,7 @@ internal sealed class Thermal {
             Device.SetTable(Device.Factory);
         }catch(Exception ex){Install.Log("未接管 "+ex.Message);}
     }
-    public void Retry(){disabled=false;attempt=tries=0;}
+    public void Retry(){disabled=false;attempt=tries=0;lastRepair=null;}
     // Never start a vendor application or repeatedly restart a stopped service.
     // If the OEM driver returns, only resume our exact values or an OEM baseline.
     void DriverReturned(Policy p){
@@ -81,6 +104,7 @@ internal sealed class Thermal {
             Device.Verify();
             int mode=Device.Mode();
             byte[] table=Device.ReadTable();
+            bool resumed=RepairSplit(p,table);
             int[] pl=Device.Limits();
             if(p.DC!=OnBattery())return;
             bool own=applied!=null && curve!=null && baseline!=null && stock!=null &&
@@ -91,7 +115,7 @@ internal sealed class Thermal {
             bool quiet=p.DC && mode==3 && !Known(table) && GoodTable(table) &&
                 pl[0]>=32768+15*8 && pl[0]<=32768+25*8;
             driverPending=false;
-            if(Device.MaxFan() || !(own || factory || quiet)){
+            if(Device.MaxFan() || !(own || factory || quiet || resumed)){
                 disabled=true;Reason="外部控制已接管";Install.Log(Reason);return;
             }
             if(own)Active=true;
@@ -110,7 +134,17 @@ internal sealed class Thermal {
                 int mode=Device.Mode();
                 if(Device.MaxFan()||(!dc && mode!=0)||(dc && mode!=0 && mode!=3))throw new Exception("原厂模式优先");
                 var current=Device.ReadTable();
+                if(RepairSplit(p,current)){
+                    current=Device.ReadTable();Sense();
+                    if(Device.Mode()!=mode || Device.MaxFan() || dc!=OnBattery())throw new Exception("恢复时状态变化");
+                }
                 int[] cur=Device.Limits();
+                bool retained=!Active && mode==0 && suspendedDC!=null && Device.Same(current,Device.Factory)
+                    && suspendedDC[0]==cur[0] && suspendedDC[1]==cur[1] && Device.FactoryTiming();
+                bool repaired=dc && repairedOnDC && mode==0 && Device.FactoryTiming()
+                    && cur[0]==32768+18*8 && cur[1]==32768+28*8
+                    && (Device.Same(current,Device.Factory) || Device.Same(current,Device.DC));
+                repairedOnDC=false;suspendedDC=null;
                 if(!Active || originalMode!=mode || !Known(current)){
                     if(mode==0 && Known(current)){
                         // Recover the exact Balance state captured on this verified machine after a crash.
@@ -124,12 +158,13 @@ internal sealed class Thermal {
                     }
                     originalMode=mode;
                 }
-                if(!dc && (stock[0]!=32768+360||stock[1]!=32768+480)){
+                bool own=Active && cur[0]==32768+A*8 && cur[1]==32768+B*8;
+                if(retained || repaired)stock=new[]{32768+360,32768+480};
+                if(!dc && !Balance(stock)){
                     if(mode==0 && (Device.Same(current,Device.Factory)||Known(current)) && cur[0]==32768+360 && cur[1]==32768+480)stock=cur;
                     else throw new Exception("等待原厂均衡功耗");
                 }
-                bool own=Active && cur[0]==32768+A*8 && cur[1]==32768+B*8;
-                if(dc && !own && (cur[0]<stock[0] || cur[1]<stock[1]))stock=cur;
+                if(dc && !retained && !repaired && !own && (cur[0]<stock[0] || cur[1]<stock[1]))stock=cur;
                 if(dc && stock[0]<32768+15*8)throw new Exception("原厂离电限制优先");
                 if(dc!=OnBattery())return;
                 curve=new Heat(p.Host,dc);
@@ -152,7 +187,7 @@ internal sealed class Thermal {
         }
         if(++tries>=3)disabled=true;
     }
-    public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false){
+    public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));
         lock(this){
             if(disabled)return;
@@ -174,10 +209,12 @@ internal sealed class Thermal {
                     Stop(); Reason="原厂模式接管";disabled=true;return;
                 }
                 lastChange+=step;
+                if(p.Host)curve.CheckAdapter(supplemental,step);
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting);
                 bool wide=p.NextWide(busy,dt);
                 if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
                     lastChange=0;
+                    if(Device.IsSplitResume() && RepairSplit(p,Device.ReadTable())){Start(p);return;}
                     var cur=Device.Limits();
                     if(!Device.CheckRow(applied,row) || cur[0]!=32768+A*8||cur[1]!=32768+B*8){
                         if(transition!=null)return;
@@ -194,7 +231,8 @@ internal sealed class Thermal {
             if(!Active)return;
             try{
                 if(Device.Mode()==originalMode){
-                    bool ownsPower=false,ownsFan=false,raise=false;
+                    bool ownsPower=false,ownsFan=false,raise=false,ourDC=false;
+                    suspendedDC=null;
                     bool canRaise=!OnBattery()||stock[0]<=32768+25*8;
                     try{
                         int[] cur=Device.Limits();
@@ -202,10 +240,15 @@ internal sealed class Thermal {
                         raise=stock[0]>cur[0]||stock[1]>cur[1];
                         if(ownsPower && canRaise && !raise)Device.Restore(stock);
                     }finally{
-                        ownsFan=Device.Mode()==originalMode && Known(Device.ReadTable());
+                        byte[] actual=Device.ReadTable();
+                        ownsFan=Device.Mode()==originalMode && Known(actual);
+                        ourDC=ownsFan && originalMode==0 && Device.Same(actual,Device.DC)
+                            && Device.Same(applied,Device.DC) && Device.Same(baseline,Device.Factory);
                         if(ownsFan)Device.SetTable(baseline);
                     }
                     if(ownsPower && canRaise && raise && Device.Mode()==originalMode)Device.Restore(stock);
+                    if(ownsPower && ourDC && !canRaise && Balance(stock) && OnBattery() && Device.FactoryTiming())
+                        suspendedDC=new[]{32768+8*A,32768+8*B};
                     Install.Log("退出硬件调度，曲线归还="+ownsFan+"，原功耗 "+(ownsPower&&canRaise?"已恢复":"由系统管理"));
                 }else Install.Log("原厂模式已改变，未覆盖新模式");
             }catch(Exception ex){

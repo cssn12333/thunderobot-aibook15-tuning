@@ -20,6 +20,12 @@ class EnergyTests {
             Check(!invalid.Valid&&invalid.Watts<0&&DC(65000,-9000).Watts<0,"absent or invalid pack");
             Check(DC(50000,-1).Watts<0&&DC(50000,int.MinValue).Watts<0&&DC(50000,17000).Watts<0,"unknown and charging values");
             battery.AC=1;
+            Check(battery.SupplementingAC,"recognize a 12.5 W drain with AC online");
+            battery.Charging=1;
+            Check(!battery.SupplementingAC,"ignore inconsistent charging and discharging indicators");
+            battery.Charging=0;battery.Rate=-2700;
+            Check(!battery.SupplementingAC,"ignore small transient adapter readings");
+            battery.Rate=-12500;
             Check(!battery.Valid,"AC never exports DC watts");
             s.Begin("daily",battery);
             s.Tick(2,20,10,1700,2000,false,false,battery);

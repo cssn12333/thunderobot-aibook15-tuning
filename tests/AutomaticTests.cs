@@ -37,10 +37,10 @@ sealed class Thermal {
     public void Start(Policy p){Starts++;Applied=p;Active=true;}
     public void Stop(){Active=false;}
     public void CheckAfterTransition(){Rechecks++;}
-    public void Tick(Policy p,double watts,double busy,double seconds,bool interactive){}
+    public void Tick(Policy p,double watts,double busy,double seconds,bool interactive,bool supplemental=false){}
     public string Detail(){return "";}
 }
-struct BatteryReading { public static BatteryReading Read(){return new BatteryReading();} }
+struct BatteryReading { public bool SupplementingAC {get{return false;}} public static BatteryReading Read(){return new BatteryReading();} }
 sealed class Energy {
     public int Segments;
     public string Mode;

@@ -1,0 +1,56 @@
+using System;
+using System.IO;
+class PowerIOTests {
+    static void Check(bool ok,string test){
+        if(!ok)throw new Exception("FAILED "+test);
+        Console.WriteLine("PASS "+test);
+    }
+    static void Init(byte[] curve){
+        Device.writes=Device.failAt=0;
+        var m=Device.mem=new byte[4,256];
+        for(int i=0;i<130;i++)m[2,i]=curve[i];
+        var state=new byte[]{0x68,0x81,0xDD,0,0xE0,0x80,0x42,0};
+        for(int i=0;i<8;i++)m[3,i+160]=state[i];
+        m[0,0]=65;m[0,1]=54;m[0,2]=38;m[0,3]=42;
+        m[0,152]=9;m[0,248]=10;
+    }
+    static bool Match(int x,int y){
+        var v=Device.Limits();
+        return v[0]==32768+8*x && v[1]==32768+8*y && Device.mem[3,162]==0xDD && Device.mem[3,166]==0x42;
+    }
+    static void Main(){
+        Init(Device.Factory);
+        Check(Device.IsSplitResume(),"exact register pattern");
+        Check(!Device.RepairFactoryAC(()=>false) && Device.writes==0,"offline never raises PL2");
+        Check(Device.RepairFactoryAC(()=>true) && Device.writes==1 && Match(45,60),"AC restores one byte, preserves both time windows");
+        Check(!Device.RepairFactoryAC(()=>true) && Device.writes==1,"no second correction");
+        Device.SetLimits(65,66);
+        Check(Match(65,66),"65 W crosses 64 W byte boundary");
+        Device.SetLimits(18,28);Check(Match(18,28),"unplug from 65 W");
+        Device.SetLimits(65,66);Check(Match(65,66),"replug from battery");
+        Device.SetLimits(45,60);Check(Match(45,60),"release to stock");
+        bool denied=false;
+        try{Device.SetLimits(66,66);}catch(ArgumentOutOfRangeException){denied=true;}
+        Check(denied && Match(45,60),"deny PL1 above 65 W");
+        Init(Device.Factory);Device.mem[3,167]=128;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"respect lock");
+        Init(Device.Factory);Device.mem[3,166]=0x43;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"respect unrelated timing changes");
+        Init(Device.Factory);Device.mem[2,129]=0;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"verify all fan table bytes");
+        Init(Device.Factory);Device.mem[0,0]=93;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"no AC recovery during excess heat");
+        Init(Device.Factory);Device.mem[0,248]=0;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"no AC recovery with a stopped fan");
+        Init(Device.Factory);Device.mem[1,90]=1;
+        Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"respect manual full-speed mode");
+        Init(Device.Factory);int calls=0;
+        Check(!Device.RepairFactoryAC(()=>(++calls)<4)&&Device.writes==0,"power change during verification");
+        Init(Device.DC);Check(Device.RepairBattery(()=>true,Device.DC) && Match(18,28),"DC repairs split by lowering PL1");
+        Init(Device.Factory);Check(Device.RepairBattery(()=>true,Device.Factory) && Match(18,28),"DC repair after factory reload");
+        Init(Device.Desk);Check(!Device.RepairBattery(()=>true,Device.Desk)&&Device.writes==0,"unrecognized transition untouched");
+        Init(Device.Factory);Device.failAt=1;bool rejected=false;
+        try{Device.RepairFactoryAC(()=>true);}catch(IOException){rejected=true;}
+        Check(rejected && Device.IsSplitResume(),"failed correction is reported and leaves split unchanged");
+    }
+}

@@ -147,7 +147,8 @@ internal sealed partial class PanelWindow:Form {
         if(closed)return;
         try{
             if(cmd=="restore"){poll.Stop();thermal.Stop(); Install.Undo();Exit();return;}
-            if(cmd=="status"){Reveal();return;} if(cmd=="start")thermal.Retry();
+            if(cmd=="status"){Reveal();return;}
+            if(cmd=="start" || (!thermal.Active && (cmd=="host" || cmd=="daily")))thermal.Retry();
             bool choose=cmd=="daily"||cmd=="host";
             if(choose)Install.Host=cmd=="host";
             if(choose && policy.DC && Battery){
@@ -222,7 +223,8 @@ internal sealed partial class PanelWindow:Form {
             bool valid=sensor.Tick();
             double idle=policy.DC||policy.Host?-1:InactiveSeconds();
             if(valid){
-                thermal.Tick(policy,sensor.Watts,sensor.Busy,sensor.Seconds,idle>=0 && idle<10);
+                thermal.Tick(policy,sensor.Watts,sensor.Busy,sensor.Seconds,idle>=0 && idle<10,
+                    policy.Host && BatteryReading.Read().SupplementingAC);
                 energy.Tick(sensor.Seconds,sensor.Watts,sensor.Busy,thermal.Active?thermal.F1:-1,
                     thermal.Active?thermal.F2:-1,policy.Economy,policy.Wide,BatterySample());
             }else if(sensor.Seconds>=30){

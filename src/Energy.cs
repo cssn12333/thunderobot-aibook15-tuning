@@ -18,6 +18,7 @@ internal struct BatteryReading {
         if(CallNtPowerInformation(5,IntPtr.Zero,0,out v,(uint)Marshal.SizeOf(typeof(BatteryReading)))!=0)return new BatteryReading();
         return v;
     }
+    public bool SupplementingAC {get{return AC!=0 && Present!=0 && Discharging!=0 && Charging==0 && Rate<=-3000 && Rate>=-180000;}}
     public bool Valid {get{return AC==0&&Present!=0&&Discharging!=0&&Charging==0&&MaxMWh>=10000&&MaxMWh<180000&&RemainingMWh<=MaxMWh;}}
     public double Watts {get{return Valid&&Rate<=-200&&Rate>=-180000?-Rate*.001:-1;}}
 }

@@ -23,9 +23,9 @@ internal sealed partial class PanelWindow {
         ClientSize=new Size(480,397);BackColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;
-        Text="雷神 aibook 15    /    三档调度 v5";
+        Text="雷神 aibook 15    /    三档调度 v5.1.1";
         ShowIcon=false;
-        mode=TextAt(this,"",24,15,218,42,18,true,Ink);
+        mode=TextAt(this,"",24,15,432,42,18,true,Ink);
         caption=TextAt(this,"",25,57,440,26,10,false,Muted);
         var box=new Panel{Bounds=new Rectangle(25,95,430,139),BackColor=Pale};
         Controls.Add(box);
@@ -65,8 +65,8 @@ internal sealed partial class PanelWindow {
     // The window opens only on an explicit status request.
     void DrawPanel(){
         Color accent=policy.Host?Blue:Green;
-        mode.Text=Mode;mode.ForeColor=accent;
-        caption.Text=Stage+"    /    "+policy.Limit;
+        mode.Text=thermal.Active?Mode:Mode+" · 仅系统";mode.ForeColor=thermal.Active?accent:Color.FromArgb(168,82,21);
+        caption.Text=thermal.Active?Stage+"    /    "+policy.Limit:"风扇与功耗墙暂由系统管理";
         watts.Text=sensor.Watts<0?"采样中":sensor.Watts.ToString("F1")+" W";
         load.Text=sensor.Seconds<0.2?"—":sensor.Busy.ToString("F0")+" %";
         detail.Text=thermal.Detail();

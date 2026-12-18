@@ -6,7 +6,55 @@ class PolicyTests {
     }
     static void Main(){
         var h=new Heat(true,false);
-        Check(h.PL1>48 && h.PL2>h.PL1,"cool host burst headroom");
+        Check(h.PL1==65 && h.PL2==66,"65 W PL1 and unchanged PL2");
+        var cooled=new Heat(true,false);
+        for(int j=0;j<900;j++)cooled.Update(78,58,37,41,3680,3900,63,92,1);
+        Check(cooled.PL1==65 && cooled.PL2==66,"15 minutes of cool parallel work no fixed 5 second cut");
+        cooled.Update(84,60,39,43,3800,4100,64,89,1);
+        Check(cooled.PL1<=50,"slope guard before 90 C");
+        for(int j=0;j<60;j++)cooled.Update(77,59,38,43,3470,3730,51,80,1);
+        Check(cooled.PL1==65,"rebuild to 65 with sustained headroom");
+        cooled.Update(78,59,38,43,2500,2750,57,82,1);
+        Check(cooled.PL1<=50,"cooling still spinning up");
+        var chassis=new Heat(true,false);
+        chassis.Update(63,58,39,44,2757,2937,0,0,0);
+        chassis.Update(80,58,39,45,3152,3317,38,15,1);
+        Check(chassis.PL1==65 && chassis.PL2==66,"observed CHIS 44 to 45 at 80 C with airflow");
+        for(int j=0;j<22;j++)chassis.Update(75,59,39,45,3286,3455,37,14,1);
+        Check(chassis.PL1==65,"maintain headroom at 45 C without penalizing a stable package");
+        chassis.Update(75,59,39,46,3286,3455,37,14,1);
+        Check(chassis.PL1==58 && chassis.PL2==60,"warm chassis has a finite 58 W ceiling");
+        for(int j=0;j<26;j++)chassis.Update(76,59,39,45,3286,3455,37,14,1);
+        Check(chassis.PL1==65 && chassis.PL2==66,"measured 3300 RPM fan band allows gradual recovery");
+        chassis.Update(76,59,39,45,2850,3000,35,12,1);
+        Check(chassis.PL1<=56,"slow fans cancel CHIS allowance");
+        var hcase=new Heat(true,false);
+        hcase.Update(81,59,39,45,3320,3455,40,16,1);
+        Check(hcase.PL1<=56,"CPU above warm band cancels CHIS allowance");
+        var radio=new Heat(true,false);
+        radio.Update(72,58,54,45,3220,3480,39,18,1);
+        Check(radio.PL1<=56,"wireless heat cancels allowance");
+        var chassis2=new Heat(true,false);
+        chassis2.Update(74,61,39,45,3360,3550,54,86,1);
+        Check(chassis2.PL1==65,"stable full load can keep 65 with measured airflow");
+        chassis2.Update(80,61,39,47,3360,3550,54,86,1);
+        Check(chassis2.PL1<=50,"chassis 47 C still cuts to 50 W");
+        var few=new Heat(true,false);
+        few.Update(78,61,38,44,3300,3569,50,42,1);
+        few.Update(84,61,38,44,3300,3569,50,42,1);
+        Check(few.PL1<=46,"measured fast six-worker rise cut early");
+        var ad=new Heat(true,false);
+        for(int j=0;j<2;j++){ad.CheckAdapter(true,1);ad.Update(66,53,32,39,2600,2840,30,15,1);}
+        Check(ad.PL1==65,"ignore a two second battery supplement");
+        ad.CheckAdapter(true,1);ad.Update(67,54,32,40,2600,2840,32,16,1);
+        Check(ad.PL1==40 && ad.PL2==42,"AC battery drain backoff");
+        for(int j=0;j<29;j++){ad.CheckAdapter(false,1);ad.Update(67,54,32,40,2600,2840,32,16,1);}
+        Check(ad.PL1<65,"AC battery drain cooldown");
+        ad.CheckAdapter(false,1);ad.Update(67,54,32,40,2600,2840,32,16,1);
+        Check(ad.PL1==65,"AC budget returns after cooldown");
+        var still=new Heat(true,false);
+        still.Update(61,49,37,39,0,2300,22,15,1);
+        Check(still.PL1<=42,"single stationary fan precludes 65 W even when cold");
         h.Update(94,62,38,43,4000,4220,53,91,2);
         Check(h.PL1==48 && h.PL2==48,"hot host plateau");
         h.Update(96,64,37,41,4000,4300,48,90,2);
@@ -14,7 +62,9 @@ class PolicyTests {
         h.Update(100,66,38,42,4120,4300,46,90,1);
         Check(h.PL1<=24,"emergency backoff");
         for(int k=0;k<6;k++)h.Update(61,48,35,39,2700,2900,12,8,1);
-        Check(h.PL1>48,"cooldown recovery");
+        Check(h.PL1<=48,"emergency imposes a recovery interval");
+        for(int k=0;k<18;k++)h.Update(61,48,35,39,2700,2900,12,8,1);
+        Check(h.PL1==65,"cooldown recovery");
         for(int k=0;k<7;k++)h.Update(87,54,37,41,0,1500,47,75,1);
         Check(h.PL2<=26,"fan stall");
         var mobile=new Heat(true,true);
@@ -79,7 +129,9 @@ class PolicyTests {
         for(int i=0;i<6;i++)localHeat.Update(87,56,37,39,3500,3600,39,40,1);
         Check(localHeat.PL1==42 && localHeat.PL2==42,"gradual recovery from local heat");
         for(int i=0;i<4;i++)localHeat.Update(72,53,34,38,2850,3000,18,10,1);
-        Check(localHeat.PL1==56 && localHeat.PL2==66,"cool host gets full burst");
+        Check(localHeat.PL1<=50,"brief cool period after hotspot keeps margin");
+        for(int i=0;i<8;i++)localHeat.Update(72,53,34,38,2850,3000,18,10,1);
+        Check(localHeat.PL1==65 && localHeat.PL2==66,"cool host gets full burst after hold");
         for(int i=0;i<6;i++)localHeat.Update(94,56,37,39,3500,3600,48,92,1);
         Check(localHeat.PL1==48,"all-core load uses original thermal curve");
         var retry=new Heat(true,false);retry.Update(98,61,39,41,3500,3800,51,92,1);

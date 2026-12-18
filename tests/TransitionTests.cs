@@ -21,6 +21,7 @@ static class Device {
     public static int mode;
     public static bool force,locked,offline;
     public static int probes;
+    public static bool FactoryTiming(){return matchingWords;}
     static byte[] current=Factory;
     static int[] limits=new[]{32768+360,32768+480};
     public static void Verify(){}
@@ -28,7 +29,21 @@ static class Device {
     public static bool MaxFan(){return force;}
     public static int Temp(int i){return i==0?64:37;}
     public static int Fan(int i){return 2000;}
-    public static int[] Limits(){if(locked)throw new Exception("locked");return limits;}
+    public static bool matchingWords=true;
+    public static int repairCount;
+    public static bool IsSplitResume(){return matchingWords && !locked && limits[0]==0x8168 && limits[1]==0x80E0;}
+    public static bool RepairFactoryAC(Func<bool> ac){
+        if(!ac() || !IsSplitResume() || mode!=0 || force || current!=Factory)return false;
+        repairCount++;SetLimits(45,60);return true;
+    }
+    public static bool RepairBattery(Func<bool> dc,byte[] expected){
+        if(!dc() || !IsSplitResume() || mode!=0 || force || current!=expected || (expected!=DC && expected!=Factory))return false;
+        repairCount++;SetLimits(18,28);return true;
+    }
+    public static int[] Limits(){
+        if(locked || limits[0]>limits[1])throw new Exception("locked or invalid");
+        return limits;
+    }
     public static void SetLimits(int a,int b){limits=new[]{32768+a*8,32768+b*8};}
     public static void Restore(int[] old){limits=old;}
     public static bool Same(byte[] a,byte[] b){return a==b;}
@@ -48,12 +63,63 @@ class TransitionTests {
     }
     static void Main(){
         var ac=new Policy(false,false);var dc=new Policy(true,true);var host=new Policy(true,false);
+        var reset=new Thermal();
+        Device.SetLimits(45,28);
+        reset.Start(host);
+        Check(reset.Active && Device.repairCount==1 && Device.Is(Device.Desk,65,66),"AC recovery of confirmed 45/28 split");
+        reset.Stop();Check(Device.Is(Device.Factory,45,60),"AC recovery stores correct baseline");
+        Battery(true);Device.SetLimits(45,28);reset.Retry();reset.Start(dc);
+        Check(reset.Active && Device.repairCount==2 && Device.Is(Device.DC,18,28),"DC recovery only lowers PL1");
+        Battery(false);reset.Retry();reset.Start(host);
+        Check(reset.Active && Device.Is(Device.Desk,65,66),"host resumes after DC repair");
+        reset.Stop();Check(Device.Is(Device.Factory,45,60),"restore AC after DC repair");
+        Battery(true);reset.Retry();reset.Start(dc);
+        Device.SetLimits(45,28);reset.Tick(dc,15,22,11);
+        Check(Device.repairCount==3 && Device.Is(Device.DC,18,28),"delayed firmware PL1 reload on own DC table");
+        Device.SetLimits(45,28);reset.Tick(dc,15,22,11);
+        Check(!reset.Active && Device.repairCount==3,"do not compete with repeated writes");
+        Battery(false);reset.Retry();Device.SetTable(Device.Other);Device.SetLimits(45,28);
+        reset.Start(host);Check(!reset.Active && Device.Is(Device.Other,45,28),"foreign curve blocks recovery");
+        Device.SetTable(Device.Factory);Device.SetLimits(45,21);reset.Retry();reset.Start(host);
+        Check(!reset.Active && Device.Is(Device.Factory,45,21),"unknown split left untouched");
+        Device.SetLimits(45,28);Device.matchingWords=false;reset.Retry();reset.Start(host);
+        Check(!reset.Active && Device.Is(Device.Factory,45,28),"different timing bits block repair");
+        Device.matchingWords=true;Device.force=true;reset.Retry();reset.Start(host);
+        Check(!reset.Active && Device.Is(Device.Factory,45,28),"forced fan blocks recovery");
+        Device.force=false;Device.locked=true;reset.Retry();reset.Start(host);
+        Check(!reset.Active && Device.Is(Device.Factory,45,28),"locked limits block recovery");
+        Device.locked=false;Device.SetLimits(45,60);reset.Retry();reset.Start(host);
+        reset.Tick(host,20,12,3,false,true);
+        Check(Device.Is(Device.Desk,40,42),"adapter shortfall reaches PL controller");
+        reset.Stop();
+        var doze=new Thermal();Battery(true);Device.SetLimits(45,28);
+        doze.Start(dc);doze.Stop();Battery(false);doze.Start(host);
+        Check(doze.Active && Device.Is(Device.Desk,65,66),"DC repair and another sleep before replug");
+        doze.Stop();
+        var sleep=new Thermal();
+        sleep.Start(host);Battery(true);sleep.Start(dc);sleep.Stop();
+        Check(Device.Is(Device.Factory,18,28),"sleep on DC never raises power");
+        Battery(false);sleep.Start(host);
+        Check(sleep.Active && Device.Is(Device.Desk,65,66),"replug while sleeping recovers only our own DC limits");
+        Battery(true);sleep.Start(dc);sleep.Stop();sleep.Start(dc);sleep.Stop();Battery(false);
+        sleep.Start(ac);Check(sleep.Active && Device.Is(Device.Day,33,46),"repeated battery sleep retains AC provenance");
+        Battery(true);sleep.Start(dc);sleep.Stop();Device.SetLimits(17,25);Battery(false);
+        sleep.Start(host);Check(!sleep.Active && Device.Is(Device.Factory,17,25),"changed sleep limits are not raised");
+        Device.SetLimits(45,60);sleep.Retry();sleep.Start(host);Battery(true);sleep.Start(dc);sleep.Stop();
+        Device.matchingWords=false;Battery(false);sleep.Start(host);
+        Check(!sleep.Active && Device.Is(Device.Factory,18,28),"changed timing on wake prevents takeover");
+        Device.matchingWords=true;sleep.Retry();sleep.Start(host);
+        Check(!sleep.Active && Device.Is(Device.Factory,18,28),"no reuse of invalidated sleep marker");
+        Device.SetLimits(45,60);sleep.Retry();sleep.Start(host);Battery(true);Device.SetLimits(18,28);
+        sleep.Start(dc);Battery(false);sleep.Start(host);
+        Check(!sleep.Active && Device.Is(Device.Factory,18,28),"third-party 18/28 is not proof of AC ownership");
+        Device.SetLimits(45,60);
         var t=new Thermal();
-        t.Start(host);Check(Device.Is(Device.Desk,56,66),"cold host");
+        t.Start(host);Check(Device.Is(Device.Desk,65,66),"cold host");
         Battery(true);t.Start(new Policy(true,true));
         Check(Device.Is(Device.DC,18,28),"battery overrides the host choice");
         Battery(false);t.Start(host);
-        Check(Device.Is(Device.Desk,56,66),"replug resumes the host choice");
+        Check(Device.Is(Device.Desk,65,66),"replug resumes the host choice");
         t.Start(ac);
         Battery(true);t.Start(new Policy(false,true));
         Check(Device.Is(Device.DC,18,28),"battery overrides the daily choice");

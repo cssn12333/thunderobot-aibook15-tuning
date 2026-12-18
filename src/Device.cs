@@ -72,6 +72,40 @@ internal static class Device {
         for(int i=row*13;i<(row+1)*13;i++)if(R(Table,i)!=b[i])return false;return true;
     }
     static int Word(int off){return R(Power,off)+256*R(Power,off+1);}
+    // On this BIOS a resume can restore only the factory PL1 while the low
+    // DC PL2 remains in place. Accept exactly the observed register image.
+    // Require two matching reads and a matching untouched factory curve on AC.
+    public static bool FactoryTiming(){return Word(162)==0x00DD && Word(166)==0x0042;}
+    public static bool IsSplitResume(){
+        return Word(160)==0x8168 && Word(164)==0x80E0 && FactoryTiming();
+    }
+    public static bool RepairFactoryAC(Func<bool> onAC){
+        if(!Verified || !onAC() || !IsSplitResume())return false;
+        for(int n=0;n<2;n++){
+            if(n==1)Thread.Sleep(180);
+            if(!onAC() || Mode()!=0 || MaxFan() || !Same(ReadTable(),Factory))return false;
+            int temp=Temp(0),c=Temp(1),wifi=Temp(2),body=Temp(3);
+            if(temp<10 || temp>=83 || c<5 || c>=68 || wifi<5 || wifi>=57 || body<5 || body>=48 ||
+               Fan(1)<1200 || Fan(2)<1200 || !IsSplitResume() || !onAC())return false;
+        }
+        // The differing byte alone changes PL2 from 28 W back to factory 60 W.
+        W(Power,165,0x81);
+        if(Word(160)!=0x8168 || Word(162)!=0x00DD || Word(164)!=0x81E0 || Word(166)!=0x0042)
+            throw new IOException("唤醒功耗恢复回读异常");
+        return true;
+    }
+    public static bool RepairBattery(Func<bool> onDC,byte[] expected){
+        if(!Verified || !(Same(expected,Factory)||Same(expected,DC)) || !onDC() || !IsSplitResume())return false;
+        for(int n=0;n<2;n++){
+            if(n==1)Thread.Sleep(180);
+            if(Mode()!=0 || MaxFan() || !Same(ReadTable(),expected) || !IsSplitResume() || !onDC())return false;
+        }
+        // Lower PL1 only. Never raise a limit on a DC repair.
+        SetWord(160,0x8168,0x8090);
+        if(Word(160)!=0x8090 || Word(162)!=0x00DD || Word(164)!=0x80E0 || Word(166)!=0x0042)
+            throw new IOException("离电功耗恢复回读异常");
+        return true;
+    }
     public static int[] Limits(){
         if((R(Power,167)&128)!=0)throw new Exception("功耗墙已锁");
         int x=Word(160),y=Word(164);
@@ -96,7 +130,7 @@ internal static class Device {
         int[] rb=Limits();if(rb[0]!=original[0]||rb[1]!=original[1])throw new Exception("恢复功耗回读错误");
     }
     public static void SetLimits(int x,int y){
-        if(x<15||x>60||y<x||y>75)throw new ArgumentOutOfRangeException("PL");
+        if(x<15||x>65||y<x||y>75)throw new ArgumentOutOfRangeException("PL");
         int[] prev=Limits();
         try{Restore(new int[]{32768+8*x,32768+8*y});}
         catch{Restore(prev);throw;}
