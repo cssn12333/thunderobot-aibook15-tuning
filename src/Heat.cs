@@ -83,8 +83,8 @@ internal sealed class Heat {
     }
     // CPUS is the CPU-area thermistor. Ease only a gradual 68 -> 69 C
     // crossing with established airflow. These limits are software policy.
-    const int CpusTrip=69, CpusSoftLimit=50, CpusSoftSamples=3;
-    bool cpusReady,cpusCooling;
+    const int CpusTrip=69, CpusSoftLimit=50, CpusSoftSamples=3, CpusBudgetFloor=58;
+    bool cpusReady,cpusCooling,cpusBlocked;
     int cpusSamples;
     bool SoftCpusTrip(int temp,int cpuCase,int wifi,int body,int slower,double w,bool timely){
         bool eligible=timely && temp<BackoffAt && slower>=5000 && body<=46 && wifi<=54 &&
@@ -92,7 +92,12 @@ internal sealed class Heat {
         bool first=cpusReady && w>=48;
         bool next=cpusSamples>0 && cpusSamples<CpusSoftSamples && PL1==CpusSoftLimit && PL2==CpusSoftLimit;
         bool soften=eligible && cpuCase==CpusTrip && (first || next);
-        cpusReady=eligible && cpuCase==CpusTrip-1 && hold==0 && PL1==HostLimit && PL2==HostPeak;
+        // A short CPU trip can leave 60 or 58 W after its hold expires.
+        // A deeper cut (including this 50 W step) must recover fully before
+        // another crossing can qualify. Do not unlock on the way past 58 W.
+        if(PL1==HostLimit && PL2==HostPeak)cpusBlocked=false;
+        else if(PL1<CpusBudgetFloor)cpusBlocked=true;
+        cpusReady=eligible && cpuCase==CpusTrip-1 && hold==0 && !cpusBlocked;
         cpusSamples=soften?cpusSamples+1:0;
         cpusCooling=soften || (cpusCooling && hold>0 && PL1==CpusSoftLimit);
         return soften;

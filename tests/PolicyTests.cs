@@ -165,6 +165,44 @@ class PolicyTests {
         h.Update(101,68,36,43,5246,5284,56.8,91,1);
         return h;
     }
+    static Heat CpuBeforeCpus(int tripCount,int coolCount){
+        var h=new Heat(true,false);
+        for(int i=0;i<tripCount;i++)h.Update(102,i==0?67:68,39,45,5233,5246,61,87,1);
+        for(int i=0;i<coolCount;i++)h.Update(101,68,39,45,5233,5246,57,87,1);
+        return h;
+    }
+    static void CpusAfterCpu(){
+        for(int pulses=1;pulses<=3;pulses++){
+            var h=CpuBeforeCpus(pulses,2);
+            int cap=62-2*pulses;
+            Check(Budget(h,cap,cap) && h.HoldSeconds==0,"initial CPU cuts are unchanged, pulse "+pulses);
+            h.Update(101,69,39,46,5233,5246,56,87,1);
+            int target=pulses<=2?50:46;
+            Check(Budget(h,target,target),"only mild CPU cuts can precede a softer crossing, pulse "+pulses);
+            for(int i=0;i<3;i++)h.Update(101,69,39,46,5233,5246,49,87,1);
+            Check(Budget(h,46,46),"no extra samples after CPU cuts, pulse "+pulses);
+        }
+        var held=CpuBeforeCpus(2,1);
+        held.Update(101,69,39,46,5233,5246,56,87,1);
+        Check(Budget(held,46,46),"a 68 C reading inside the CPU hold cannot enable the exception");
+        var deep=CpuBeforeCpus(3,2);
+        for(int i=0;i<10;i++)deep.Update(100,68,39,46,5233,5246,56,87,1);
+        Check(Budget(deep,58,58),"recovery reaches 58 W after a deeper cut");
+        deep.Update(101,68,39,46,5233,5246,56,87,1);
+        deep.Update(101,69,39,46,5233,5246,56,87,1);
+        Check(Budget(deep,46,46),"passing 58 W during recovery cannot rearm the exception");
+        var again=CpuBeforeCpus(2,2);
+        again.Update(101,69,39,46,5233,5246,56,87,1);
+        for(int i=0;i<19;i++)again.Update(88,66,39,46,5220,5246,49,87,1);
+        Check(again.PL1>=58 && again.PL1<65,"partial recovery after a brief thermistor trip");
+        again.Update(101,68,39,46,5233,5246,56,87,1);
+        again.Update(101,69,39,46,5233,5246,56,87,1);
+        Check(Budget(again,46,46),"a previous 50 W step blocks a second exception during recovery");
+        for(int i=0;i<15;i++)again.Update(65,57,37,40,2600,2700,16,8,1);
+        again.Update(101,68,39,46,5233,5246,56,87,1);
+        again.Update(101,69,39,46,5233,5246,56,87,1);
+        Check(Budget(again,50,50),"full recovery unlocks a new crossing");
+    }
     static void CpusSteps(){
         var h=WarmCpus();
         for(int i=1;i<=3;i++){
@@ -277,6 +315,7 @@ class PolicyTests {
         HostTemperature();
         HostProtections();
         CpusSteps();
+        CpusAfterCpu();
         HostFans();
         var mobile=new Heat(true,true);
         Check(mobile.PL1==18&&mobile.PL2==28,"battery first");

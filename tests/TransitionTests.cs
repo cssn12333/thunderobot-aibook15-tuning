@@ -220,6 +220,18 @@ class TransitionTests {
             Check(Device.Is(Device.DeskHot,46,46),"real polling cadence matters before rounding, dt="+interval);
             gap.Stop();
         }
+        var sequential=new Thermal();
+        Device.fan=5233;Device.temp=101;Device.cpus=67;sequential.Start(host);
+        Device.temp=102;sequential.Tick(host,62,87,1);
+        Device.cpus=68;sequential.Tick(host,58,87,1);
+        Check(Device.Is(Device.DeskHot,58,58),"two 102 C readings still cut to 58 W");
+        Device.temp=101;sequential.Tick(host,57,87,1);sequential.Tick(host,57,87,1);
+        Device.cpus=69;sequential.Tick(host,56,87,1);
+        Check(Device.Is(Device.DeskHot,50,50) && sequential.LimitNote.Contains("CPUS"),
+            "a short CPU trip followed by a qualified CPUS crossing still cuts from 58 to 50 W");
+        Device.temp=102;Device.cpus=68;sequential.Tick(host,49,87,1);
+        Check(Device.Is(Device.DeskHot,44,44),"renewed CPU heat ends the softer step immediately");
+        sequential.Stop();
         var board=new Thermal(); Device.fan=5200;Device.temp=101;Device.cpus=69;board.Start(host);
         Check(Device.Is(Device.DeskHot,46,46) && board.LimitNote.Contains("CPUS") && board.Sensors.Contains("69"),
             "CPUS rather than the CPU threshold explains the separate 46 W trip");
