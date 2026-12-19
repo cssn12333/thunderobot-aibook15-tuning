@@ -139,140 +139,60 @@ class PolicyTests {
             slow.Update(101,64,40,46,a,b,60,99,1);
             Check(Budget(slow,40,42),fan+" still below 4000 RPM after eight hot seconds limits power");
         }
-        int[,] trips={{49,69,57,46,46},{52,72,60,42,43},{58,76,65,24,26}};
-        string[] names={"CHIS","CPUS","WLAS"};
-        for(int i=0;i<3;i++)for(int k=0;k<3;k++){
-            var sensor=new Heat(true,false);
-            sensor.Update(95,k==1?trips[i,k]:64,k==2?trips[i,k]:40,k==0?trips[i,k]:46,5300,5300,65,99,1);
-            Check(Budget(sensor,trips[i,3],trips[i,4]),names[k]+" independently limits power at "+trips[i,k]+" C");
-        }
         var combined=new Heat(true,false);
         combined.CheckAdapter(true,3);
         combined.Update(102,69,40,46,5300,5300,60,99,1);
-        Check(combined.PL1==40 && combined.PL2>=40 && combined.PL2<=42,"adapter restriction takes priority over milder CPU and CPUS restrictions");
+        Check(combined.PL1==40 && combined.PL2>=40 && combined.PL2<=42,"adapter restriction takes priority over a milder CPU temperature limit");
         combined.Update(105,64,40,46,5300,5300,40,99,1);
         Check(Budget(combined,24,26),"a simultaneous AC shortfall cannot mask the CPU emergency");
         var stopped=new Heat(true,false);
         stopped.CheckAdapter(true,3);
         stopped.Update(101,64,40,46,0,5300,65,99,1);
         Check(Budget(stopped,24,26),"adapter shortfall cannot mask a stalled fan");
-        var chassis=new Heat(true,false);
-        chassis.Update(102,64,40,58,5300,5300,65,99,1);
-        Check(Budget(chassis,24,26),"the chassis emergency overrides the first CPU power step");
     }
-    static Heat WarmCpus(){
-        var h=new Heat(true,false);
-        h.Update(101,68,36,43,5246,5284,56.8,91,1);
-        return h;
-    }
-    static Heat CpuBeforeCpus(int tripCount,int coolCount){
-        var h=new Heat(true,false);
-        for(int i=0;i<tripCount;i++)h.Update(102,i==0?67:68,39,45,5233,5246,61,87,1);
-        for(int i=0;i<coolCount;i++)h.Update(101,68,39,45,5233,5246,57,87,1);
-        return h;
-    }
-    static void CpusAfterCpu(){
-        for(int pulses=1;pulses<=3;pulses++){
-            var h=CpuBeforeCpus(pulses,2);
-            int cap=62-2*pulses;
-            Check(Budget(h,cap,cap) && h.HoldSeconds==0,"initial CPU cuts are unchanged, pulse "+pulses);
-            h.Update(101,69,39,46,5233,5246,56,87,1);
-            int target=pulses<=2?50:46;
-            Check(Budget(h,target,target),"only mild CPU cuts can precede a softer crossing, pulse "+pulses);
-            for(int i=0;i<3;i++)h.Update(101,69,39,46,5233,5246,49,87,1);
-            Check(Budget(h,46,46),"no extra samples after CPU cuts, pulse "+pulses);
+    static void HostTemperatureInputs(){
+        // Five real old-version contacts at CPU 101 / CPUS 69 C. No separate
+        // software trip or countdown may be started by a chassis reading.
+        int[,] samples={{36,43,5220,5272},{39,46,5233,5246},{40,47,5246,5246},
+                        {41,48,5246,5220},{41,49,5259,5220}};
+        for(int k=0;k<samples.GetLength(0);k++){
+            var h=new Heat(true,false);
+            h.Update(101,68,samples[k,0],samples[k,1],samples[k,2],samples[k,3],61,88,1);
+            for(int i=0;i<300;i++)h.Update(101,69,samples[k,0],samples[k,1],samples[k,2],samples[k,3],58,88,1);
+            Check(Budget(h,65,70) && h.HoldSeconds==0 && h.Reason=="",
+                "five-minute simulated load has no time or board cap, CHIS "+samples[k,1]);
         }
-        var held=CpuBeforeCpus(2,1);
-        held.Update(101,69,39,46,5233,5246,56,87,1);
-        Check(Budget(held,46,46),"a 68 C reading inside the CPU hold cannot enable the exception");
-        var deep=CpuBeforeCpus(3,2);
-        for(int i=0;i<10;i++)deep.Update(100,68,39,46,5233,5246,56,87,1);
-        Check(Budget(deep,58,58),"recovery reaches 58 W after a deeper cut");
-        deep.Update(101,68,39,46,5233,5246,56,87,1);
-        deep.Update(101,69,39,46,5233,5246,56,87,1);
-        Check(Budget(deep,46,46),"passing 58 W during recovery cannot rearm the exception");
-        var again=CpuBeforeCpus(2,2);
-        again.Update(101,69,39,46,5233,5246,56,87,1);
-        for(int i=0;i<19;i++)again.Update(88,66,39,46,5220,5246,49,87,1);
-        Check(again.PL1>=58 && again.PL1<65,"partial recovery after a brief thermistor trip");
-        again.Update(101,68,39,46,5233,5246,56,87,1);
-        again.Update(101,69,39,46,5233,5246,56,87,1);
-        Check(Budget(again,46,46),"a previous 50 W step blocks a second exception during recovery");
-        for(int i=0;i<15;i++)again.Update(65,57,37,40,2600,2700,16,8,1);
-        again.Update(101,68,39,46,5233,5246,56,87,1);
-        again.Update(101,69,39,46,5233,5246,56,87,1);
-        Check(Budget(again,50,50),"full recovery unlocks a new crossing");
-    }
-    static void CpusSteps(){
-        var h=WarmCpus();
-        for(int i=1;i<=3;i++){
-            h.Update(101,69,36,43,5220,5272,i==1?56.8:46.2,91,1);
-            Check(Budget(h,50,50) && h.HoldSeconds==12 && h.Reason.Contains("CPUS"),
-                "first thermistor step, sample "+i);
+        // Compare otherwise identical thermal histories. Exercise startup,
+        // CPU backoff, timeouts, gradual recovery and immediate idle recovery.
+        int[] trace={101,101,102,102,101,100,98,95,93,86,78,74,71,72,73,74,75,
+                     103,104,105,103,102,101,98,89,87,74,69,67,65};
+        foreach(int cpus in new[]{45,68,69,70,72,76,84}){
+            foreach(int body in new[]{40,48,49,52,58,62}){
+                bool same=true;
+                foreach(int wifi in new[]{36,57,60,65,72}){
+                    var a=new Heat(true,false);var b=new Heat(true,false);
+                    for(int i=0;i<trace.Length+31;i++){
+                        int t=i<trace.Length?trace[i]:65,step=i==0?0:1;
+                        int load=t<=78?8:90,power=t<=78?18:59;
+                        a.Update(t,50,35,38,5250,5300,power,load,step);
+                        b.Update(t,cpus,wifi,body,5250,5300,power,load,step);
+                        same &= Budget(b,a.PL1,a.PL2) && a.HoldSeconds==b.HoldSeconds && a.Reason==b.Reason;
+                    }
+                    same &= Budget(b,65,70);
+                }
+                Check(same,"CPU-only caps and recovery, CPUS "+cpus+" CHIS "+body);
+            }
         }
-        for(int i=0;i<10;i++)h.Update(99,69,36,43,5220,5272,48,91,1);
-        Check(Budget(h,46,46) && h.HoldSeconds==12,"persistent 69 C returns to 46 W without rearming");
-        var brief=WarmCpus();
-        brief.Update(101,69,54,46,5000,5000,48,90,1);
-        Check(Budget(brief,50,50),"exact qualified boundary");
-        for(int i=0;i<11;i++)brief.Update(77,64,36,43,4100,4200,33,16,1);
-        Check(Budget(brief,50,50) && brief.HoldSeconds==1,"a brief touch still holds the reduced budget");
-        brief.Update(68,57,35,37,2500,2650,12,7,1);
-        Check(Budget(brief,65,70) && brief.Reason=="","a cooled machine can recover normally");
-        brief.Update(100,68,36,43,5100,5100,59,88,1);
-        brief.Update(101,69,36,43,5100,5100,59,88,1);
-        Check(Budget(brief,50,50),"a fresh crossing is eligible after recovery");
-        brief.Update(98,68,36,43,5100,5100,48,88,1);
-        brief.Update(99,69,36,43,5100,5100,48,88,1);
-        Check(Budget(brief,46,46),"68/69 oscillation cannot refresh the softer step");
-        foreach(int deg in new[]{70,71,72,75,76}){
-            var rise=WarmCpus();
-            rise.Update(101,deg,36,43,5200,5200,60,90,1);
-            Check(deg>=76?Budget(rise,24,26):deg>=72?Budget(rise,42,43):Budget(rise,46,46),
-                "CPUS jump to "+deg+" C bypasses the softer step");
-        }
-        for(int i=0;i<2;i++){
-            var weak=WarmCpus();
-            weak.Update(101,69,36,43,i==0?4999:5200,i==1?4999:5200,60,90,1);
-            Check(Budget(weak,46,46),"either slow rotor disqualifies a crossing, rotor "+(i+1));
-        }
-        foreach(int skipped in new[]{0,2,8}){
-            var gap=WarmCpus();
-            gap.Update(101,69,36,43,5100,5100,60,90,skipped);
-            Check(Budget(gap,46,46),"nonstandard sample, step "+skipped);
-        }
-        foreach(double watts in new[]{-1,0,47.9,135.1,Double.NaN}){
-            var low=WarmCpus();
-            low.Update(101,69,36,43,5100,5100,watts,90,1);
-            Check(Budget(low,46,46),"no qualifying package power, watts "+watts);
-        }
-        for(int j=0;j<4;j++){
-            var prev=new Heat(true,false);
-            prev.Update(100,j==0?67:68,36,43,j==1?4900:5200,5200,j==2?-1:57,90,1,false,j!=3);
-            prev.Update(101,69,36,43,5100,5100,60,90,1);
-            Check(Budget(prev,46,46),"requires a valid preceding 68 C sample "+j);
-        }
-        for(int j=0;j<9;j++){
-            var unsafeNow=WarmCpus();
-            unsafeNow.Update(101,69,36,43,5100,5100,60,90,1);
-            if(j==5)unsafeNow.CheckAdapter(true,1);
-            unsafeNow.Update(j==0?102:101,j==1?70:69,j==2?55:36,j==3?47:43,5100,j==4?4900:5100,
-                j==6?-1:49,90,j==7?2:1,false,j!=8);
-            Check(unsafeNow.PL1<=46 && unsafeNow.PL2<=46,"heat, airflow, power or timing change ends first step "+j);
-        }
-        var overlap=WarmCpus();
-        overlap.Update(102,69,36,43,5100,5100,59,90,1);
-        Check(Budget(overlap,44,44),"simultaneous 102 C uses the original 46 W base");
-        var late=WarmCpus();
-        late.Update(101,69,36,43,5100,5100,59,90,1);
-        late.Update(102,68,36,43,5100,5100,49,90,1);
-        Check(Budget(late,44,44),"CPU trip during the cooldown keeps the original backoff");
-        var prior=WarmCpus();
-        prior.Update(101,69,36,43,5100,5100,59,90,1);
-        prior.Update(101,72,36,43,5100,5100,49,90,1);
-        prior.Update(101,68,36,43,5100,5100,48,90,1);
-        prior.Update(101,69,36,43,5100,5100,48,90,1);
-        Check(Budget(prior,42,43) && prior.HoldSeconds>=18,"no relaxation of an earlier, stronger trip");
+        var seq=new Heat(true,false);
+        seq.Update(102,67,39,45,5272,5208,61,87,1);
+        seq.Update(102,68,39,45,5233,5246,58,87,1);
+        Check(Budget(seq,58,58),"successive CPU trips still lower both limits");
+        for(int i=0;i<3;i++)seq.Update(101,i==2?69:68,39,46,5233,5246,56,87,1);
+        Check(Budget(seq,58,58) && seq.Reason=="CPU 温度","keep the CPU limit through the recorded CPUS crossing");
+        seq.Update(102,69,57,49,5233,5246,56,87,1);
+        Check(Budget(seq,56,56),"the next CPU trip starts from the CPU budget");
+        for(int i=0;i<5;i++)seq.Update(67,70,57,49,3400,3500,16,12,1);
+        Check(Budget(seq,65,70) && seq.Reason=="","no auxiliary lockout on a cool CPU");
         var daily=new Heat(false,false);
         var battery=new Heat(true,true);
         for(int deg=68;deg<=69;deg++){
@@ -282,10 +202,19 @@ class PolicyTests {
         Check(Budget(daily,26,28) && Budget(battery,15,18),"daily and battery temperatures retain their old limits");
     }
     static void HostFans(){
-        foreach(var table in new[]{Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
+        foreach(var table in new[]{Device.Desk,Device.DeskWarm,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
             Check(Device.HostTable(table) && table[8*13+6]==99 && table[9*13+5]==93,
                 "recognized host table requests the last step beyond 98 C and releases at 93 C");
         }
+        bool floor=true;
+        for(int j=0;j<130;j++){
+            int field=j%13;
+            int expected=(j<4*13 && (field==1||field==2))?(field==1?35:33):Device.Desk[j];
+            floor &= Device.DeskWarm[j]==expected;
+        }
+        Check(floor,"case cooling changes only the first four fan targets to 3300 and 3500 RPM");
+        var partial=(byte[])Device.DeskWarm.Clone();partial[1]--;
+        Check(!Device.HostTable(partial),"an inexact cooling table cannot be reclaimed");
         bool compute=true;
         for(int j=0;j<130;j++){
             int field=j%13;
@@ -314,8 +243,7 @@ class PolicyTests {
         HostRange();
         HostTemperature();
         HostProtections();
-        CpusSteps();
-        CpusAfterCpu();
+        HostTemperatureInputs();
         HostFans();
         var mobile=new Heat(true,true);
         Check(mobile.PL1==18&&mobile.PL2==28,"battery first");
@@ -461,9 +389,9 @@ class PolicyTests {
         for(int j=0;j<40;j++)missing.UpdateLive(true,65,-1,10,2,180);
         Check(!missing.Economy,"invalid package data never enables reading state");
         var warm=new Heat(true,false);
-        warm.Update(99,62,38,41,3700,3970,44,70,1);
+        warm.Update(102,62,38,41,3700,3970,44,70,1);
         for(int j=0;j<6;j++)warm.Update(66,65,37,53,3700,3900,18,10,1);
-        Check(warm.PL1<=42,"warm body blocks premature burst restoration");
+        Check(Budget(warm,65,70),"warm chassis cannot block recovery after a CPU excursion");
         var day=new Policy(false,false);
         var desk=new Policy(true,false);
         var a=new Policy(false,true);

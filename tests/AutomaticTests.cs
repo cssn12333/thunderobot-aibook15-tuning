@@ -134,7 +134,7 @@ internal sealed partial class PanelWindow {
               Install.Saved=="game" && Plan.Selected=="game","host to game keeps thermal history and changes policy");
         DrawPanel();
         Check(mode.Text=="游戏性能" && game.BackColor==Purple && fast.BackColor==Pale,"gaming highlight");
-        thermal.LimitNote="CPUS 温度保护";DrawPanel();
+        thermal.LimitNote="CPU 温度保护";DrawPanel();
         Check(caption.Text==thermal.LimitNote && sensors.Text==thermal.Sensors && sensors.Bottom<=mean.Top,
             "a protection reason and auxiliary temperatures are visible without covering the energy line");
         thermal.LimitNote="";DrawPanel();

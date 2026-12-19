@@ -152,6 +152,14 @@ internal static class Device {
         b[9*13+5]=93;
         return b;
     }
+    // Let the existing level 4 targets act as a floor while the case cools.
+    // Preserve all timing bytes, temperature thresholds and higher fan targets.
+    public static readonly byte[] DeskWarm=WarmAir();
+    static byte[] WarmAir(){
+        byte[] b=(byte[])Desk.Clone();
+        for(int j=0;j<4*13;j+=13){b[j+1]=Desk[4*13+1];b[j+2]=Desk[4*13+2];}
+        return b;
+    }
     // A short host-only lead at the start of heavy work. Preserve every
     // temperature and timing byte. The EC retains autonomous speed control.
     public static readonly byte[] DeskLoad=HighAir(Desk);
@@ -181,7 +189,7 @@ internal static class Device {
         return b;
     }
     public static bool HostTable(byte[] b){
-        return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskHot)||Same(b,DeskCompute)||Same(b,Desk54)||Same(b,DeskLoad54);
+        return Same(b,Desk)||Same(b,DeskWarm)||Same(b,DeskLoad)||Same(b,DeskHot)||Same(b,DeskCompute)||Same(b,Desk54)||Same(b,DeskLoad54);
     }
     public static readonly byte[] DC=Curve(
         new int[]{0,18,18,20,23,26,31,38,46,53},new int[]{54,65,72,78,83,87,91,94,97,120},

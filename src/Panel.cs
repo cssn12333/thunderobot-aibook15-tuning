@@ -23,7 +23,7 @@ internal sealed partial class PanelWindow {
         ClientSize=new Size(480,423);BackColor=Color.White;
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         StartPosition=FormStartPosition.CenterScreen;
-        Text="雷神 aibook 15    /    四档调度 v6.0.3";
+        Text="雷神 aibook 15    /    四档调度 v6.1.0";
         ShowIcon=false;
         mode=TextAt(this,"",24,15,432,42,18,true,Ink);
         caption=TextAt(this,"",25,57,440,26,10,false,Muted);

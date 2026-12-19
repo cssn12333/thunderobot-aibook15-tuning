@@ -12,8 +12,8 @@ namespace System.Windows.Forms {
 static class Install { public static void Log(string s){} }
 static class Device {
     public sealed class DriverUnavailable : System.IO.IOException {}
-    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskLoad=Table(26),DeskCompute=Table(28),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
-    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskLoad)||Same(b,DeskCompute)||Same(b,DeskHot);}
+    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskWarm=Table(29),DeskLoad=Table(26),DeskCompute=Table(28),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskWarm)||Same(b,DeskLoad)||Same(b,DeskCompute)||Same(b,DeskHot);}
     static byte[] Table(byte id){
         var b=new byte[130];
         for(int i=0;i<10;i++){b[i*13]=(byte)i;b[i*13+1]=id;}
@@ -28,7 +28,7 @@ static class Device {
     public static void Verify(){}
     public static int Mode(){probes++;if(offline)throw new DriverUnavailable();return mode;}
     public static bool MaxFan(){return force;}
-    public static int temp=64,fan=2000,body=37,cpus=37,tableWrites; public static int Temp(int i){return i==0?temp:i==3?body:i==1?cpus:37;}
+    public static int temp=64,fan=2000,body=37,cpus=37,wifi=37,tableWrites; public static int Temp(int i){return i==0?temp:i==3?body:i==1?cpus:wifi;}
     public static int Fan(int i){return fan;}
     public static bool matchingWords=true;
     public static int repairCount;
@@ -201,47 +201,79 @@ class TransitionTests {
         Device.temp=64;play.Stop();
         int normalFan=Device.fan;
         foreach(var profile in new[]{host,new Policy(true,false,true)}){
-            var hotBoard=new Thermal();
-            Device.fan=5210;Device.temp=101;Device.cpus=68;hotBoard.Start(profile);
-            hotBoard.Tick(profile,57,90,1);
-            Device.cpus=69;hotBoard.Tick(profile,57,90,1);
-            Check(Device.Is(Device.DeskHot,50,50) && hotBoard.LimitNote.Contains("CPUS") && hotBoard.Sensors.Contains("热敏"),
-                "gradual thermistor crossing reaches both limits with hot fans, game="+profile.Game);
-            for(int i=0;i<3;i++)hotBoard.Tick(profile,48,90,1);
-            Check(Device.Is(Device.DeskHot,46,46) && !hotBoard.LimitNote.Contains("首档"),
-                "a sustained trip writes both fallback limits, game="+profile.Game);
-            hotBoard.Stop();
-            Check(Device.Is(Device.Factory,45,60),"graceful exit restores factory limits, game="+profile.Game);
+            string tag=profile.Game?" game":" compute";
+            Device.fan=5233;Device.temp=101;Device.cpus=69;Device.body=49;Device.wifi=57;
+            var board=new Thermal();board.Start(profile);
+            Check(Device.Is(Device.DeskHot,65,70) && board.LimitNote=="" && board.Sensors.Contains("69") &&
+                board.Sensors.Contains("49") && board.Sensors.Contains("57"),"warm start preserves sensor display and full limits"+tag);
+            int writes=Device.tableWrites;
+            for(int i=0;i<300;i++){
+                Device.cpus=68+i%4;Device.body=47+i%3;
+                board.Tick(profile,profile.Game?50:61,profile.Game?20:92,1);
+            }
+            Check(Device.Is(Device.DeskHot,65,70) && Device.tableWrites==writes && board.LimitNote=="",
+                "no timer, power reduction or repeated table write during five minutes of simulated high demand"+tag);
+            Device.temp=102;board.Tick(profile,58,91,1);
+            Check(Device.Is(Device.DeskHot,60,60) && board.LimitNote.Contains("CPU 温度"),
+                "only the CPU trip cuts the simulated package"+tag);
+            Device.temp=101;Device.cpus=76;Device.body=58;Device.wifi=65;
+            board.Tick(profile,58,91,1);
+            Check(Device.Is(Device.DeskHot,60,60),"auxiliary readings cannot add a cut"+tag);
+            Device.temp=93;board.Tick(profile,54,91,9);
+            Check(Device.Is(profile.Game?Device.DeskLoad:Device.DeskCompute,62,67),
+                "CPU hysteresis releases maximum fan table while other sensors remain warm"+tag);
+            Device.temp=71;Device.cpus=61;Device.body=45;Device.wifi=38;
+            for(int i=0;i<15;i++)board.Tick(profile,19,9,1);
+            Check(Device.Is(Device.DeskWarm,65,70) && board.Sensors.Contains("余热") && board.LimitNote=="",
+                "light work uses the cooling floor and restores the entire burst budget"+tag);
+            writes=Device.tableWrites;
+            for(int i=0;i<20;i++)board.Tick(profile,19,9,1);
+            Check(Device.Is(Device.DeskWarm,65,70) && Device.tableWrites==writes,"stable cooling is read only"+tag);
+            Device.temp=82;
+            if(profile.Game){board.Tick(profile,49,19,1);board.Tick(profile,49,19,1);}
+            else board.Tick(profile,57,89,1);
+            Check(Device.Is(profile.Game?Device.DeskLoad:Device.DeskCompute,65,70),
+                "renewed work preempts the cooling floor without a power delay"+tag);
+            Device.temp=99;board.Tick(profile,49,21,1);
+            Check(Device.Is(Device.DeskHot,65,70),"CPU fan override wins when returning to a burst"+tag);
+            board.Stop();
+            Check(Device.Is(Device.Factory,45,60),"restore factory pair after a burst"+tag);
         }
-        foreach(double interval in new[]{0.6,1.3,2.0}){
-            var gap=new Thermal();Device.cpus=68;gap.Start(host);
-            gap.Tick(host,59,89,1);
-            Device.cpus=69;gap.Tick(host,57,90,interval);
-            Check(Device.Is(Device.DeskHot,46,46),"real polling cadence matters before rounding, dt="+interval);
-            gap.Stop();
-        }
-        var sequential=new Thermal();
-        Device.fan=5233;Device.temp=101;Device.cpus=67;sequential.Start(host);
-        Device.temp=102;sequential.Tick(host,62,87,1);
-        Device.cpus=68;sequential.Tick(host,58,87,1);
-        Check(Device.Is(Device.DeskHot,58,58),"two 102 C readings still cut to 58 W");
-        Device.temp=101;sequential.Tick(host,57,87,1);sequential.Tick(host,57,87,1);
-        Device.cpus=69;sequential.Tick(host,56,87,1);
-        Check(Device.Is(Device.DeskHot,50,50) && sequential.LimitNote.Contains("CPUS"),
-            "a short CPU trip followed by a qualified CPUS crossing still cuts from 58 to 50 W");
-        Device.temp=102;Device.cpus=68;sequential.Tick(host,49,87,1);
-        Check(Device.Is(Device.DeskHot,44,44),"renewed CPU heat ends the softer step immediately");
-        sequential.Stop();
-        var board=new Thermal(); Device.fan=5200;Device.temp=101;Device.cpus=69;board.Start(host);
-        Check(Device.Is(Device.DeskHot,46,46) && board.LimitNote.Contains("CPUS") && board.Sensors.Contains("69"),
-            "CPUS rather than the CPU threshold explains the separate 46 W trip");
-        Device.temp=91;Device.cpus=66;board.Tick(host,45,92,9);
-        Check(Device.Is(Device.DeskHot,46,46),"do not drop airflow prematurely after a board temperature trip");
-        Device.cpus=63;board.Tick(host,45,92,2);
-        Check(Device.Is(Device.DeskLoad,46,46),"airflow can return to the lead once the board cools");
-        Device.temp=64;Device.cpus=37;board.Tick(host,20,10,15);
-        Check(Device.Is(Device.Desk,65,70) && board.LimitNote=="","normal budget clears the previous reason");
-        board.Stop();Device.fan=normalFan;
+        Device.temp=72;Device.fan=3030;Device.body=45;Device.cpus=54;Device.wifi=37;
+        var skin=new Thermal();skin.Start(host);
+        skin.Tick(host,20,12,10);skin.Tick(host,20,12,1);
+        Check(Device.Is(Device.Desk,65,70),"one delayed poll cannot imply three low-demand readings");
+        skin.Tick(host,20,12,1);
+        Check(Device.Is(Device.DeskWarm,65,70),"chassis alone can request low-load fan assistance");
+        Device.body=43;Device.cpus=55;skin.Tick(host,20,12,19);
+        Check(Device.Is(Device.DeskWarm,65,70),"small thermal variations do not chatter the fan curve");
+        skin.Tick(host,20,12,1);
+        Check(Device.Is(Device.Desk,65,70),"stale warmth expires after the fan-only hold");
+        Device.body=42;Device.cpus=60;
+        for(int i=0;i<3;i++)skin.Tick(host,21,12,1);
+        Check(Device.Is(Device.DeskWarm,65,70),"CPU thermistor can assist while the case is moderately warm");
+        Device.cpus=56;skin.Tick(host,18,10,1);
+        Check(Device.Is(Device.Desk,65,70),"both readings cool release the floor promptly");
+        Device.body=45;Device.cpus=64;
+        for(int i=0;i<4;i++){skin.Tick(host,-1,12,1);skin.Tick(host,32,12,1);skin.Tick(host,22,45,1);}
+        Check(Device.Is(Device.Desk,65,70),"missing power, high watts or high utilization cannot arm light cooling");
+        for(int i=0;i<3;i++)skin.Tick(host,18,10,1);
+        Check(Device.Is(Device.DeskWarm,65,70),"return to warm case curve");
+        Device.SetLimits(54,54);Device.temp=102;skin.Tick(host,53,85,1);
+        Check(!skin.Active && Device.Is(Device.Factory,54,54),"an independent power cut survives a simultaneous CPU trip");
+        Device.SetLimits(45,60);Device.temp=73;skin.Retry();skin.Start(host);
+        for(int i=0;i<3;i++)skin.Tick(host,18,10,1);
+        Device.SetLimits(39,40);Device.SetTable(Device.Other);
+        Device.temp=99;skin.Tick(host,52,85,1);
+        Check(!skin.Active && Device.Is(Device.Other,39,40),"do not overwrite a foreign table or limit on fan boost");
+        Device.SetTable(Device.Factory);Device.SetLimits(45,60);
+        Device.temp=65;skin.Retry();skin.Start(host);
+        for(int i=0;i<3;i++)skin.Tick(host,20,8,1);
+        Battery(true);skin.Start(dc);
+        Check(Device.Is(Device.DC,18,21),"unplugging restores the battery curve and its 45 C chassis limit");
+        Battery(false);Device.body=37;Device.cpus=37;Device.temp=64;Device.fan=normalFan;
+        skin.Start(host);skin.Stop();
+        Check(Device.Is(Device.Factory,45,60),"replug and stop after chassis cooling");
 
         var air=new Thermal();
         Check(!air.RequestAir(),"no airflow when controller is inactive");

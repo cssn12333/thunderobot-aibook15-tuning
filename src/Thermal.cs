@@ -13,6 +13,7 @@ internal sealed class Thermal {
     int originalMode,lastChange,row,attempt,tries,leadSeconds,airHold,computeHold,partialSeconds;
     byte[] baseline,applied;
     int[] stock;
+    int warmSamples,warmHold;
     Heat curve;
     bool dc,disabled,driverPending;
     Stopwatch lastRepair,preAir;
@@ -182,7 +183,7 @@ internal sealed class Thermal {
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,0,0,0);
                 airHold=p.Host && Temp>Heat.FanAbove?8:0;
                 byte[] next=dc?Device.DC:p.Host?(airHold>0?Device.DeskHot:Device.Desk):Device.Day;
-                Active=true; A=B=0;row=leadSeconds=computeHold=partialSeconds=0;preAir=null;
+                Active=true; A=B=0;row=leadSeconds=computeHold=partialSeconds=warmSamples=warmHold=0;preAir=null;
                 if(!p.Host || (Target1*8+32768<=cur[0] && Target2(false)*8+32768<=cur[1]))SetBudget();
                 Device.SetTable(next);applied=next;
                 SetBudget();Reason="";tries=attempt=lastChange=0;
@@ -221,6 +222,17 @@ internal sealed class Thermal {
             return false;
         }
     }
+    // Fan-only assistance after a burst. Count real samples rather than
+    // attributing an entire delayed interval to one reading. Never touch PL.
+    bool WarmAir(double watts,double busy,int step){
+        bool light=watts>0 && watts<32 && busy<45 && Temp<=85;
+        bool warm=Body>=45 || (Body>=42 && Case>=60);
+        warmSamples=light && warm?Math.Min(3,warmSamples+1):0;
+        if(warmSamples==3)warmHold=20;
+        else if(Body<=42 && Case<=56)warmHold=0;
+        else warmHold=Math.Max(0,warmHold-step);
+        return warmHold>0;
+    }
     void HostAir(bool game,double watts,double busy,int step){
         if(dc || disabled || !Active || transition!=null || !Device.HostTable(applied))return;
         bool parallel=(busy>=60 && watts>=42) || (busy>=80 && watts>=30);
@@ -234,14 +246,15 @@ internal sealed class Thermal {
         else leadSeconds=Math.Max(0,leadSeconds-step);
         bool hot=Device.Same(applied,Device.DeskHot);
         airHold=Temp>Heat.FanAbove?8:Math.Max(0,airHold-step);
-        // If the package cooled because of an auxiliary trip, keep the existing
-        // hot airflow until the board cools, provided parallel work continues.
-        bool boardWarm=Case>=65 || Body>=47 || Wifi>=55;
-        bool max=airHold>0 || (hot && (Temp>93 || (boardWarm && busy>=48)));
+        // Only CPU temperature latches the high-airflow override. The EC
+        // continues to select speed from all four sensors within each table.
+        bool max=airHold>0 || (hot && Temp>93);
         bool lead=leadSeconds>0 || ((hot || Device.Same(applied,Device.DeskLoad) || Device.Same(applied,Device.DeskCompute)) && (Temp>=86 || busy>=48));
         if(preAir!=null && preAir.ElapsedMilliseconds>=22000)preAir=null;
         bool early=preAir!=null || computeHold>0;
-        byte[] next=max?Device.DeskHot:early?Device.DeskCompute:lead?Device.DeskLoad:Device.Desk;
+        bool warm=WarmAir(watts,busy,step);
+        byte[] next=max?Device.DeskHot:early?Device.DeskCompute:lead?Device.DeskLoad:
+                    warm?Device.DeskWarm:Device.Desk;
         if(Device.Same(applied,next))return;
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
         int[] pl=Device.Limits();
@@ -251,7 +264,7 @@ internal sealed class Thermal {
         if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
         Device.SetTable(next);
         applied=next;row=0;
-        Install.Log(max?"高温双风扇目标 5300 RPM":preAir!=null?"手动提前散热 4700 / 4800 RPM":computeHold>0?"多核预升速 4700 / 4800 RPM":lead?"性能档按负载预升速":"恢复常规风扇曲线");
+        Install.Log(max?"高温双风扇目标 5300 RPM":preAir!=null?"手动提前散热 4700 / 4800 RPM":computeHold>0?"多核预升速 4700 / 4800 RPM":lead?"性能档按负载预升速":warm?"机身余热散热，最低目标 3300 / 3500 RPM":"恢复常规风扇曲线");
     }
     public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));
@@ -276,8 +289,7 @@ internal sealed class Thermal {
                 }
                 lastChange+=step;
                 if(p.Host)curve.CheckAdapter(supplemental,step);
-                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting,
-                    transition==null && dt>=0.75 && dt<=1.25);
+                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting);
                 bool wide=p.NextWide(busy,dt);
                 if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
                     lastChange=0;
@@ -339,7 +351,8 @@ internal sealed class Thermal {
     public string Sensors {
         get{
             if(!Active)return "";
-            return String.Format("CPUS 热敏 {0} °C     机身 CHIS {1} °C     WLAS {2} °C",Case,Body,Wifi);
+            string note=Device.Same(applied,Device.DeskWarm)?"    余热散热":"";
+            return String.Format("CPUS 热敏 {0} °C     CHIS 机身 {1} °C     WLAS {2} °C{3}",Case,Body,Wifi,note);
         }
     }
     public string Detail(){
