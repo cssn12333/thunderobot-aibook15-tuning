@@ -276,7 +276,8 @@ internal sealed class Thermal {
                 }
                 lastChange+=step;
                 if(p.Host)curve.CheckAdapter(supplemental,step);
-                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting);
+                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting,
+                    transition==null && dt>=0.75 && dt<=1.25);
                 bool wide=p.NextWide(busy,dt);
                 if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
                     lastChange=0;
@@ -338,7 +339,7 @@ internal sealed class Thermal {
     public string Sensors {
         get{
             if(!Active)return "";
-            return String.Format("辅助 CPUS {0} °C     机身 CHIS {1} °C     WLAS {2} °C",Case,Body,Wifi);
+            return String.Format("CPUS 热敏 {0} °C     机身 CHIS {1} °C     WLAS {2} °C",Case,Body,Wifi);
         }
     }
     public string Detail(){

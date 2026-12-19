@@ -18,9 +18,9 @@ internal sealed class Heat {
         if(PL1>a || PL2>b)recovery=0;
         PL1=Math.Min(a,PL1);PL2=Math.Min(b,PL2);
     }
-    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,bool interacting=false){
+    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,bool interacting=false,bool timely=true){
         if(Host){
-            HostBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step);
+            HostBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step,timely);
             return;
         }
         bool steep=previousTemp>0 && temp>=76 && temp-previousTemp>=7;
@@ -81,7 +81,23 @@ internal sealed class Heat {
         hold=Math.Max(hold,cooldown);
         recovery=0;
     }
-    void HostBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,int step){
+    // CPUS is the CPU-area thermistor. Ease only a gradual 68 -> 69 C
+    // crossing with established airflow. These limits are software policy.
+    const int CpusTrip=69, CpusSoftLimit=50, CpusSoftSamples=3;
+    bool cpusReady,cpusCooling;
+    int cpusSamples;
+    bool SoftCpusTrip(int temp,int cpuCase,int wifi,int body,int slower,double w,bool timely){
+        bool eligible=timely && temp<BackoffAt && slower>=5000 && body<=46 && wifi<=54 &&
+            auxDrain==0 && w>0 && w<=135;
+        bool first=cpusReady && w>=48;
+        bool next=cpusSamples>0 && cpusSamples<CpusSoftSamples && PL1==CpusSoftLimit && PL2==CpusSoftLimit;
+        bool soften=eligible && cpuCase==CpusTrip && (first || next);
+        cpusReady=eligible && cpuCase==CpusTrip-1 && hold==0 && PL1==HostLimit && PL2==HostPeak;
+        cpusSamples=soften?cpusSamples+1:0;
+        cpusCooling=soften || (cpusCooling && hold>0 && PL1==CpusSoftLimit);
+        return soften;
+    }
+    void HostBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,int step,bool timely){
         hold=Math.Max(0,hold-step);
         // A high fan speed is desired. Give both rotors time to reach speed.
         int slower=Math.Min(f1,f2);
@@ -89,6 +105,7 @@ internal sealed class Heat {
         bool idle=temp<=78 && cpuCase<65 && body<=46 && wifi<55 &&
             (w<0?busy<18:w<36) && busy<40 && auxDrain==0 && slower>=1200;
         light=idle?Math.Min(5,light+step):0;
+        bool soften=SoftCpusTrip(temp,cpuCase,wifi,body,slower,w,timely && step==1);
         // These independent faults may only tighten the thermal decision.
         if(auxDrain>=3)Protect(40,42,30,"插电时电池放电");
         if(slower<1200){
@@ -96,9 +113,13 @@ internal sealed class Heat {
             else Protect(42,45,16,"风扇转速过低");
         }
         if(poorAir>=8)Protect(40,42,12,"高温时风扇升速不足");
-        if(body>=58 || cpuCase>=76 || wifi>=65)Protect(24,26,24,body>=58?"CHIS 温度":cpuCase>=76?"CPUS 温度":"WLAS 温度");
-        else if(body>=52 || cpuCase>=72 || wifi>=60)Protect(42,43,20,body>=52?"CHIS 温度":cpuCase>=72?"CPUS 温度":"WLAS 温度");
-        else if(body>=49 || cpuCase>=69 || wifi>=57)Protect(46,46,12,body>=49?"CHIS 温度":cpuCase>=69?"CPUS 温度":"WLAS 温度");
+        if(body>=58 || cpuCase>=76 || wifi>=65)Protect(24,26,24,body>=58?"CHIS 温度":cpuCase>=76?"CPUS 热敏":"WLAS 温度");
+        else if(body>=52 || cpuCase>=72 || wifi>=60)Protect(42,43,20,body>=52?"CHIS 温度":cpuCase>=72?"CPUS 热敏":"WLAS 温度");
+        else if(soften)Protect(CpusSoftLimit,CpusSoftLimit,12,"CPUS 热敏首档");
+        else if(body>=49 || cpuCase>=CpusTrip || wifi>=57)Protect(46,46,12,body>=49?"CHIS 温度":cpuCase>=CpusTrip?"CPUS 热敏":"WLAS 温度");
+        // Even after CPUS falls, a CPU trip during this hold starts from
+        // the previous 46 W ceiling before the usual CPU backoff below.
+        else if(cpusCooling && temp>=BackoffAt)Protect(46,46,hold,"CPU 温度");
 
         // On first contact lower both windows, then follow sustained heat
         // in small steps. Never wait for a fan to catch up at the trip point.

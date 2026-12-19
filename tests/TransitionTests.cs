@@ -199,7 +199,28 @@ class TransitionTests {
         game.SwitchGame(false);Device.temp=101;play.Tick(game,51,88,1);
         Check(Device.Is(Device.DeskHot,60,60),"mode change does not erase thermal history");
         Device.temp=64;play.Stop();
-        int normalFan=Device.fan;var board=new Thermal(); Device.fan=5200;Device.temp=101;Device.cpus=69;board.Start(host);
+        int normalFan=Device.fan;
+        foreach(var profile in new[]{host,new Policy(true,false,true)}){
+            var hotBoard=new Thermal();
+            Device.fan=5210;Device.temp=101;Device.cpus=68;hotBoard.Start(profile);
+            hotBoard.Tick(profile,57,90,1);
+            Device.cpus=69;hotBoard.Tick(profile,57,90,1);
+            Check(Device.Is(Device.DeskHot,50,50) && hotBoard.LimitNote.Contains("CPUS") && hotBoard.Sensors.Contains("热敏"),
+                "gradual thermistor crossing reaches both limits with hot fans, game="+profile.Game);
+            for(int i=0;i<3;i++)hotBoard.Tick(profile,48,90,1);
+            Check(Device.Is(Device.DeskHot,46,46) && !hotBoard.LimitNote.Contains("首档"),
+                "a sustained trip writes both fallback limits, game="+profile.Game);
+            hotBoard.Stop();
+            Check(Device.Is(Device.Factory,45,60),"graceful exit restores factory limits, game="+profile.Game);
+        }
+        foreach(double interval in new[]{0.6,1.3,2.0}){
+            var gap=new Thermal();Device.cpus=68;gap.Start(host);
+            gap.Tick(host,59,89,1);
+            Device.cpus=69;gap.Tick(host,57,90,interval);
+            Check(Device.Is(Device.DeskHot,46,46),"real polling cadence matters before rounding, dt="+interval);
+            gap.Stop();
+        }
+        var board=new Thermal(); Device.fan=5200;Device.temp=101;Device.cpus=69;board.Start(host);
         Check(Device.Is(Device.DeskHot,46,46) && board.LimitNote.Contains("CPUS") && board.Sensors.Contains("69"),
             "CPUS rather than the CPU threshold explains the separate 46 W trip");
         Device.temp=91;Device.cpus=66;board.Tick(host,45,92,9);
