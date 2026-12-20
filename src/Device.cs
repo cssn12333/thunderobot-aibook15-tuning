@@ -130,7 +130,7 @@ internal static class Device {
         int[] rb=Limits();if(rb[0]!=original[0]||rb[1]!=original[1])throw new Exception("恢复功耗回读错误");
     }
     public static void SetLimits(int x,int y){
-        if(x<15||x>65||y<x||y>75)throw new ArgumentOutOfRangeException("PL");
+        if(x<15||x>70||y<x||y>80)throw new ArgumentOutOfRangeException("PL");
         int[] prev=Limits();
         try{Restore(new int[]{32768+8*x,32768+8*y});}
         catch{Restore(prev);throw;}

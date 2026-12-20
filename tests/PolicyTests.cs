@@ -9,9 +9,9 @@ class PolicyTests {
     }
     static void HostRange(){
         var h=new Heat(true,false);
-        Check(Budget(h,65,70),"host starts at 65 W PL1 and 70 W PL2");
+        Check(Budget(h,70,80),"host starts at 70 W PL1 and 80 W PL2");
         for(int j=0;j<900;j++)h.Update(78,58,37,41,3680,3900,63,92,1);
-        Check(Budget(h,65,70),"15 minutes of cool parallel work allow the full budget");
+        Check(Budget(h,70,80),"15 minutes of cool parallel work allow the full budget");
 
         // Replay the cold-load ramp and a full-load to single-core transition.
         int[] temps={72,78,84,91,99,101,96,95,91,89,87};
@@ -19,31 +19,31 @@ class PolicyTests {
         bool unchanged=true;
         for(int i=0;i<temps.Length;i++){
             h.Update(temps[i],64,40,47,fans[i],Math.Min(5300,fans[i]+200),i<6?65:38,i<6?99:14,1);
-            unchanged &= Budget(h,65,70);
+            unchanged &= Budget(h,70,80);
         }
         Check(unchanged,"fan spin-up, rapid heating and a warm serial handover keep both limits open");
         for(int j=0;j<12;j++)h.Update(95,64,40,47,4700,4800,45,20,1);
-        Check(Budget(h,65,70),"a sustained single-core hotspot below 102 C has no extra package cap");
+        Check(Budget(h,70,80),"a sustained single-core hotspot below 102 C has no extra package cap");
         for(int j=0;j<300;j++)h.Update(95,64,40,47,4700,4780,55,99,1);
-        Check(Budget(h,65,70),"the recorded 47 C chassis and 95 C CPU plateau no longer force 50 W");
+        Check(Budget(h,70,80),"the recorded 47 C chassis and 95 C CPU plateau no longer force 50 W");
 
         foreach(int rpm in new[]{1200,2750,3999,4000,4900,5300}){
             var sweep=new Heat(true,false);
             bool open=true;
             for(int t=60;t<=98;t++){
                 sweep.Update(t,68,56,48,rpm,rpm,64,99,1);
-                open &= Budget(sweep,65,70);
+                open &= Budget(sweep,70,80);
             }
             Check(open,"through 98 C with both fans at "+rpm+" RPM and all secondary sensors in range");
         }
         foreach(int busy in new[]{10,42,99}){
             var hot=new Heat(true,false);
             hot.Update(101,68,56,48,4000,4000,0,0,0);
-            Check(Budget(hot,65,70),"a 101 C startup allows the rated budget before "+busy+" percent load");
+            Check(Budget(hot,70,80),"a 101 C startup allows the rated budget before "+busy+" percent load");
             bool full=true;
             for(int j=0;j<60;j++){
                 hot.Update(99+j%3,68,56,48,4000,5300,busy==99?65:44,busy,1);
-                full &= Budget(hot,65,70);
+                full &= Budget(hot,70,80);
             }
             Check(full,"sustained 99 to 101 C with healthy airflow at "+busy+" percent load");
             hot.Update(102,68,56,48,5300,5300,55,busy,1);
@@ -57,7 +57,7 @@ class PolicyTests {
 
         var lateSample=new Heat(true,false);
         lateSample.Update(99,64,40,46,2800,3200,60,99,15);
-        Check(Budget(lateSample,65,70),"a delayed first sample cannot establish eight seconds of low fan speed");
+        Check(Budget(lateSample,70,80),"a delayed first sample cannot establish eight seconds of low fan speed");
         lateSample.Update(102,64,40,46,5300,5300,63,100,18);
         Check(Budget(lateSample,60,60),"first 102 C sample does not assume an unobserved overheat interval");
         var gate=new Heat(true,false);
@@ -86,14 +86,14 @@ class PolicyTests {
         for(int j=0;j<90;j++){
             int prior=recover.PL1;
             recover.Update(100,64,40,46,5300,5300,prior,99,1);
-            partial |= recover.PL1>60 && recover.PL1<65;
-            ordered &= prior<=recover.PL1 && recover.PL1<=65 && recover.PL1<=recover.PL2 && recover.PL2<=70;
+            partial |= recover.PL1>60 && recover.PL1<70;
+            ordered &= prior<=recover.PL1 && recover.PL1<=70 && recover.PL1<=recover.PL2 && recover.PL2<=80;
         }
         Check(partial && ordered,"steady 100 C permits gradual recovery with no overshoot");
         var cool=new Heat(true,false);
         cool.Update(102,64,40,46,5300,5300,65,99,1);
         for(int j=0;j<5;j++)cool.Update(61,48,35,39,2700,2900,12,8,1);
-        Check(Budget(cool,65,70),"a cool light load restores burst headroom within five seconds");
+        Check(Budget(cool,70,80),"a cool light load restores burst headroom within five seconds");
 
         var emergency=new Heat(true,false);
         emergency.Update(105,64,40,46,5300,5300,65,99,1);
@@ -104,12 +104,12 @@ class PolicyTests {
         }
         Check(held,"cool samples cannot bypass the 24 second emergency hold");
         for(int j=0;j<10;j++)emergency.Update(61,48,35,39,2700,2900,12,8,1);
-        Check(Budget(emergency,65,70),"emergency hold eventually releases under a cool light load");
+        Check(Budget(emergency,70,80),"emergency hold eventually releases under a cool light load");
     }
     static void HostProtections(){
         var ad=new Heat(true,false);
         for(int j=0;j<2;j++){ad.CheckAdapter(true,1);ad.Update(66,53,32,39,2600,2840,30,15,1);}
-        Check(Budget(ad,65,70),"ignore a two second battery supplement");
+        Check(Budget(ad,70,80),"ignore a two second battery supplement");
         ad.CheckAdapter(true,1);ad.Update(67,54,32,40,2600,2840,32,16,1);
         Check(Budget(ad,40,42),"AC battery drain backoff after three seconds");
         bool held=true;
@@ -119,7 +119,7 @@ class PolicyTests {
         }
         Check(held,"cold light work cannot bypass the 30 second adapter hold");
         for(int j=0;j<6;j++){ad.CheckAdapter(false,1);ad.Update(67,54,32,40,2600,2840,32,16,1);}
-        Check(Budget(ad,65,70),"AC budget returns after adapter cooldown");
+        Check(Budget(ad,70,80),"AC budget returns after adapter cooldown");
 
         foreach(bool first in new[]{true,false}){
             string fan=first?"fan 1":"fan 2";
@@ -132,10 +132,10 @@ class PolicyTests {
             var slow=new Heat(true,false);
             a=first?3999:5300;b=first?5300:3999;
             for(int j=0;j<7;j++)slow.Update(99,64,40,46,a,b,60,99,1);
-            Check(Budget(slow,65,70),fan+" gets seven seconds to accelerate above 98 C");
+            Check(Budget(slow,70,80),fan+" gets seven seconds to accelerate above 98 C");
             slow.Update(98,64,40,46,a,b,60,99,1);
             for(int j=0;j<7;j++)slow.Update(101,64,40,46,a,b,60,99,1);
-            Check(Budget(slow,65,70),fan+" slow interval resets at 98 C");
+            Check(Budget(slow,70,80),fan+" slow interval resets at 98 C");
             slow.Update(101,64,40,46,a,b,60,99,1);
             Check(Budget(slow,40,42),fan+" still below 4000 RPM after eight hot seconds limits power");
         }
@@ -159,7 +159,7 @@ class PolicyTests {
             var h=new Heat(true,false);
             h.Update(101,68,samples[k,0],samples[k,1],samples[k,2],samples[k,3],61,88,1);
             for(int i=0;i<300;i++)h.Update(101,69,samples[k,0],samples[k,1],samples[k,2],samples[k,3],58,88,1);
-            Check(Budget(h,65,70) && h.HoldSeconds==0 && h.Reason=="",
+            Check(Budget(h,70,80) && h.HoldSeconds==0 && h.Reason=="",
                 "five-minute simulated load has no time or board cap, CHIS "+samples[k,1]);
         }
         // Compare otherwise identical thermal histories. Exercise startup,
@@ -178,7 +178,7 @@ class PolicyTests {
                         b.Update(t,cpus,wifi,body,5250,5300,power,load,step);
                         same &= Budget(b,a.PL1,a.PL2) && a.HoldSeconds==b.HoldSeconds && a.Reason==b.Reason;
                     }
-                    same &= Budget(b,65,70);
+                    same &= Budget(b,70,80);
                 }
                 Check(same,"CPU-only caps and recovery, CPUS "+cpus+" CHIS "+body);
             }
@@ -192,7 +192,7 @@ class PolicyTests {
         seq.Update(102,69,57,49,5233,5246,56,87,1);
         Check(Budget(seq,56,56),"the next CPU trip starts from the CPU budget");
         for(int i=0;i<5;i++)seq.Update(67,70,57,49,3400,3500,16,12,1);
-        Check(Budget(seq,65,70) && seq.Reason=="","no auxiliary lockout on a cool CPU");
+        Check(Budget(seq,70,80) && seq.Reason=="","no auxiliary lockout on a cool CPU");
         var daily=new Heat(false,false);
         var battery=new Heat(true,true);
         for(int deg=68;deg<=69;deg++){
@@ -391,7 +391,7 @@ class PolicyTests {
         var warm=new Heat(true,false);
         warm.Update(102,62,38,41,3700,3970,44,70,1);
         for(int j=0;j<6;j++)warm.Update(66,65,37,53,3700,3900,18,10,1);
-        Check(Budget(warm,65,70),"warm chassis cannot block recovery after a CPU excursion");
+        Check(Budget(warm,70,80),"warm chassis cannot block recovery after a CPU excursion");
         var day=new Policy(false,false);
         var desk=new Policy(true,false);
         var a=new Policy(false,true);

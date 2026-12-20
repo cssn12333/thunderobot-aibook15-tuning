@@ -24,14 +24,17 @@ class PowerIOTests {
         Check(!Device.RepairFactoryAC(()=>false) && Device.writes==0,"offline never raises PL2");
         Check(Device.RepairFactoryAC(()=>true) && Device.writes==1 && Match(45,60),"AC restores one byte, preserves both time windows");
         Check(!Device.RepairFactoryAC(()=>true) && Device.writes==1,"no second correction");
-        Device.SetLimits(65,70);
-        Check(Match(65,70),"65 W crosses 64 W byte boundary");
-        Device.SetLimits(18,28);Check(Match(18,28),"unplug from 65 W");
-        Device.SetLimits(65,70);Check(Match(65,70),"replug from battery");
+        Device.SetLimits(70,80);
+        Check(Match(70,80),"70 W crosses 64 W byte boundary");
+        Device.SetLimits(18,28);Check(Match(18,28),"unplug from 70 W");
+        Device.SetLimits(70,80);Check(Match(70,80),"replug from battery");
         Device.SetLimits(45,60);Check(Match(45,60),"release to stock");
         bool denied=false;
-        try{Device.SetLimits(66,66);}catch(ArgumentOutOfRangeException){denied=true;}
-        Check(denied && Match(45,60),"deny PL1 above 65 W");
+        try{Device.SetLimits(71,80);}catch(ArgumentOutOfRangeException){denied=true;}
+        Check(denied && Match(45,60),"deny PL1 above 70 W");
+        denied=false;
+        try{Device.SetLimits(70,81);}catch(ArgumentOutOfRangeException){denied=true;}
+        Check(denied && Match(45,60),"deny PL2 above 80 W");
         Init(Device.Factory);Device.mem[3,167]=128;
         Check(!Device.RepairFactoryAC(()=>true)&&Device.writes==0,"respect lock");
         Init(Device.Factory);Device.mem[3,166]=0x43;
@@ -72,11 +75,11 @@ class PowerIOTests {
             }
         }
         Init(Device.Factory);Device.mem[3,164]=0xE0;Device.mem[3,165]=0x81;
-        Device.SetLimits(65,70);Device.SetLimits(60,60);
+        Device.SetLimits(70,80);Device.SetLimits(60,60);
         Check(Match(60,60),"first 102 C cut crosses byte boundary with factory timing intact");
         Device.SetLimits(58,58);Device.SetLimits(24,26);
         Check(Match(24,26),"emergency step preserves both windows");
-        Device.SetLimits(65,70);
-        Check(Match(65,70),"return from emergency supports full host budget");
+        Device.SetLimits(70,80);
+        Check(Match(70,80),"return from emergency supports full host budget");
     }
 }

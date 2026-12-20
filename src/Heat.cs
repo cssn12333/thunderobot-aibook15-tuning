@@ -67,7 +67,7 @@ internal sealed class Heat {
     }
     // Only the AC host uses these limits. The CPU channel is the EC reading,
     // not a core DTS setpoint. No firmware temperature registers are changed.
-    const int HostLimit=65,HostPeak=70;
+    const int HostLimit=70,HostPeak=80;
     public const int FanAbove=98, BackoffAt=102;
     int hold,auxDrain,poorAir,over;
     public void CheckAdapter(bool discharging,int secondsOnAC){
@@ -119,7 +119,9 @@ internal sealed class Heat {
         if(recovery<(temp>=99?5:temp>=94?3:2))return;
         recovery=0;
         PL1=Math.Min(HostLimit,PL1+(temp>=94?1:temp>=86?2:4));
-        PL2=Math.Max(PL2,Math.Min(HostPeak,PL1+(temp>=99?0:temp>=94?2:5)));
+        // Keep the original 0/2/5 W steps until sustained power has recovered.
+        int gap=temp>=99?0:temp>=94?2:PL1<HostLimit?5:HostPeak-HostLimit;
+        PL2=Math.Max(PL2,Math.Min(HostPeak,PL1+gap));
         if(PL1==HostLimit && PL2==HostPeak)Reason="";
     }
 }
