@@ -12,7 +12,7 @@ namespace System.Windows.Forms {
 static class Install { public static void Log(string s){} }
 static class Device {
     public sealed class DriverUnavailable : System.IO.IOException {}
-    public static byte[] Factory=Table(20),Day=Table(21),Desk=Table(22),DeskWarm=Table(29),DeskLoad=Table(26),DeskCompute=Table(28),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
+    public static byte[] Factory=Table(20),Day=Table(21),DayLoad=Table(30),Desk=Table(22),DeskWarm=Table(29),DeskLoad=Table(26),DeskCompute=Table(28),DeskHot=Table(27),DC=Table(23),Quiet=Table(24),Other=Table(25);
     public static bool HostTable(byte[] b){return Same(b,Desk)||Same(b,DeskWarm)||Same(b,DeskLoad)||Same(b,DeskCompute)||Same(b,DeskHot);}
     static byte[] Table(byte id){
         var b=new byte[130];
@@ -66,7 +66,78 @@ class TransitionTests {
         System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus=on?
           System.Windows.Forms.PowerLineStatus.Offline:System.Windows.Forms.PowerLineStatus.Online;
     }
+    static void DailySample(Thermal t,Policy p,double w,double busy,double seconds,bool drain=false){
+        t.Tick(p,w,busy,seconds,false,drain);
+        p.UpdateLive(t.Active,t.Temp,w,busy,seconds,50);
+    }
+    static void DailyTransitions(){
+        Battery(false);
+        var p=new Policy(false,false);
+        var t=new Thermal();
+        Device.temp=62;Device.cpus=52;Device.fan=2200;
+        t.Start(p);
+        int orig=Device.tableWrites;
+        DailySample(t,p,39,93,2);
+        Check(Device.Is(Device.Day,33,35) && !p.Wide,"first short job stays quiet");
+        DailySample(t,p,35,93,2);
+        Check(Device.Is(Device.DayLoad,33,35) && p.Wide && Device.tableWrites==orig+1 && t.LimitNote.Contains("预散热"),
+            "daily fan lead begins on the same sample as wide policy");
+        for(int i=0;i<5;i++){Device.fan=2400+i*200;DailySample(t,p,35,88,2);}
+        Check(Device.Is(Device.DayLoad,33,35),"no daily power ramp while EC spins up");
+        Device.fan=3460;
+        DailySample(t,p,35,90,2);
+        Check(Device.Is(Device.DayLoad,33,35),"first fan confirmation at hardware boundary");
+        DailySample(t,p,35,90,2);
+        Check(Device.Is(Device.DayLoad,44,44) && t.CheckSelection(),"verified lift to equal daily windows");
+        Device.temp=77;Device.cpus=67;Device.body=43;
+        for(int i=0;i<600;i++)DailySample(t,p,44,90,1);
+        Check(t.Active && Device.Is(Device.DayLoad,44,44) && Device.tableWrites==orig+1 && t.LimitNote.Contains("44 W"),
+            "ten simulated minutes hold power without repeating fan writes");
+        DailySample(t,p,31,15,1);
+        Check(Device.Is(Device.DayLoad,33,46),"serial peak restored in the first light sample");
+        Device.temp=65;Device.cpus=57;
+        for(int i=0;i<4;i++)DailySample(t,p,19,15,2);
+        Check(Device.Is(Device.Day,33,46) && !p.Wide && p.Limit.P==4400 && Device.tableWrites==orig+2,
+            "normal daily table and interactive clock return once");
+        for(int i=0;i<5;i++)DailySample(t,p,35,90,2);
+        Check(Device.Is(Device.DayLoad,44,44),"second sustained job can arm");
+        DailySample(t,p,43,90,1,true);
+        Check(Device.Is(Device.DayLoad,33,35),"AC battery supplementation withdraws 44 W");
+        for(int i=0;i<3;i++)DailySample(t,p,35,90,2);
+        Check(Device.Is(Device.DayLoad,44,44),"valid mains and fan samples rearm");
+        var dc=new Policy(false,true);
+        Battery(true);t.Start(dc);
+        Check(t.Active && Device.Is(Device.DC,18,28),"unplug directly from daily 44 W");
+        Battery(false);p=new Policy(false,false);t.Start(p);
+        Check(Device.Is(Device.Day,33,46),"replug does not inherit daily lift");
+        for(int i=0;i<4;i++)DailySample(t,p,35,82,2);
+        Check(Device.Is(Device.DayLoad,44,44),"parallel job after replug");
+        var host=new Policy(true,false);
+        t.Start(host);
+        Check(t.Active && Device.Is(Device.Desk,70,80),"daily floor yields to compute mode");
+        p=new Policy(false,false);t.Start(p);
+        for(int i=0;i<4;i++)DailySample(t,p,35,90,2);
+        t.Stop();
+        Check(Device.Is(Device.Factory,45,60),"sleep or exit releases both daily windows and table");
+        Device.SetTable(Device.DayLoad);Device.SetLimits(44,44);
+        Thermal.Recover();
+        Check(Device.Is(Device.Factory,45,60),"exact daily load image is recoverable");
+        p=new Policy(false,false);t.Start(p);
+        for(int i=0;i<3;i++)DailySample(t,p,35,90,2);
+        Check(Device.Is(Device.DayLoad,33,35),"interrupt just before the 44 W raise");
+        Device.SetTable(Device.Other);Device.SetLimits(31,34);
+        DailySample(t,p,35,90,2);
+        Check(!t.Active && Device.Is(Device.Other,31,34),"no takeover during daily power rise");
+        Device.SetTable(Device.Factory);Device.SetLimits(45,60);t.Retry();p=new Policy(false,false);t.Start(p);
+        DailySample(t,p,35,90,2);Device.SetTable(Device.Other);
+        DailySample(t,p,35,90,2);
+        Check(!t.Active && Device.Is(Device.Other,45,60),"foreign fan owner wins before daily pre-cooling");
+        Device.SetTable(Device.Factory);Device.SetLimits(45,60);t.Retry();
+        Device.temp=64;Device.fan=2000;Device.body=Device.cpus=37;
+        Device.tableWrites=0;
+    }
     static void Main(){
+        DailyTransitions();
         var ac=new Policy(false,false);var dc=new Policy(true,true);var host=new Policy(true,false);
         var reset=new Thermal();
         Device.SetLimits(45,28);

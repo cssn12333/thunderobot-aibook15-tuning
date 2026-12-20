@@ -71,7 +71,7 @@ internal sealed class Thermal {
         if(balance||quiet){Install.Log("供电切换后检测到原厂重载");Start(p);}
     }
     static bool OnBattery(){return SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Online;}
-    static bool Known(byte[] b){return Device.Same(b,Device.Day)||Device.HostTable(b)||Device.Same(b,Device.DC);}
+    static bool Known(byte[] b){return Device.Same(b,Device.Day)||Device.Same(b,Device.DayLoad)||Device.HostTable(b)||Device.Same(b,Device.DC);}
     static bool GoodTable(byte[] table){
         for(int i=0;i<10;i++){
             int j=i*13;
@@ -255,16 +255,20 @@ internal sealed class Thermal {
         bool warm=WarmAir(watts,busy,step);
         byte[] next=max?Device.DeskHot:early?Device.DeskCompute:lead?Device.DeskLoad:
                     warm?Device.DeskWarm:Device.Desk;
-        if(Device.Same(applied,next))return;
-        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
+        if(!ChangeAir(next))return;
+        Install.Log(max?"高温双风扇目标 5300 RPM":preAir!=null?"手动提前散热 4700 / 4800 RPM":computeHold>0?"多核预升速 4700 / 4800 RPM":lead?"性能档按负载预升速":warm?"机身余热散热，最低目标 3300 / 3500 RPM":"恢复常规风扇曲线");
+    }
+    bool ChangeAir(byte[] next){
+        if(Device.Same(applied,next) || transition!=null || dc)return false;
+        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return false;
         int[] pl=Device.Limits();
         if(pl[0]!=32768+8*A || pl[1]!=32768+8*B || !Device.Same(Device.ReadTable(),applied)){
-            if(!ConfirmOwner()){Stop();Reason="风扇切档前检测到外部控制";disabled=true;return;}
+            if(!ConfirmOwner()){Stop();Reason="风扇切档前检测到外部控制";disabled=true;return false;}
         }
-        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return;
+        if(OnBattery() || Device.Mode()!=originalMode || Device.MaxFan())return false;
         Device.SetTable(next);
         applied=next;row=0;
-        Install.Log(max?"高温双风扇目标 5300 RPM":preAir!=null?"手动提前散热 4700 / 4800 RPM":computeHold>0?"多核预升速 4700 / 4800 RPM":lead?"性能档按负载预升速":warm?"机身余热散热，最低目标 3300 / 3500 RPM":"恢复常规风扇曲线");
+        return true;
     }
     public void Tick(Policy p,double watts,double busy,double dt,bool interacting=false,bool supplemental=false){
         int step=Math.Max(1,(int)Math.Round(dt));
@@ -289,8 +293,15 @@ internal sealed class Thermal {
                 }
                 lastChange+=step;
                 if(p.Host)curve.CheckAdapter(supplemental,step);
-                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting);
                 bool wide=p.NextWide(busy,dt);
+                bool day=!dc && !p.Host;
+                curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting,
+                    day && wide && transition==null,day && applied==Device.DayLoad,supplemental);
+                // Verify the entire 130-byte image once on the rising edge,
+                // including rows outside the normal rotating ownership check.
+                if(day && Target1==Heat.DailyLimit && A!=Target1 && !ConfirmOwner() && !ConfirmOwner()){
+                    Stop();Reason="日用升功耗前检测到外部控制";disabled=true;return;
+                }
                 if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
                     lastChange=0;
                     if(Device.IsSplitResume() && RepairSplit(p,Device.ReadTable())){Start(p);return;}
@@ -306,6 +317,8 @@ internal sealed class Thermal {
                 }
                 SetBudget(wide);
                 if(p.Host)HostAir(p.Game,watts,busy,step);
+                else if(day && ChangeAir(curve.DailyAir?Device.DayLoad:Device.Day))
+                    Install.Log(curve.DailyAir?"日用多核预升速，双扇目标 3500 RPM":"日用恢复常规风扇曲线");
             }catch(Exception ex){Fail(ex);}
         }
     }
@@ -344,6 +357,10 @@ internal sealed class Thermal {
     }
     public string LimitNote {
         get{
+            if(Active && applied==Device.DayLoad){
+                if(A==Heat.DailyLimit)return "日用持续多核    /    44 W    /    双扇约 3500 转";
+                if(curve.DailyPreparing)return "日用多核预散热    /    等待转速和温度达标";
+            }
             if(!Active || curve==null || !curve.Host || String.IsNullOrEmpty(curve.Reason))return "";
             return curve.Reason+"保护    /    "+(curve.HoldSeconds>0?"冷却至少 "+curve.HoldSeconds+" 秒":Temp>100?"等待温度回落":"逐步恢复功耗");
         }

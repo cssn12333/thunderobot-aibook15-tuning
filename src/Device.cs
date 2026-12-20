@@ -139,6 +139,14 @@ internal static class Device {
     public static readonly byte[] Day=Curve(
         new int[]{18,18,20,23,26,29,32,38,46,53},new int[]{57,66,73,79,84,88,91,94,97,120},
         new int[]{39,42,46,50,54,58,62,66,70,120});
+    // The same floor as the 44 W qualification runs. Only the speed bytes
+    // in rows 0..6 differ. Keep all EC timing, hysteresis and hot rows.
+    public static readonly byte[] DayLoad=DailyParallelAir();
+    static byte[] DailyParallelAir(){
+        byte[] b=(byte[])Day.Clone();
+        for(int i=0;i<7;i++)b[i*13+1]=b[i*13+2]=35;
+        return b;
+    }
     public static readonly byte[] Desk54=Curve(
         new int[]{18,21,25,29,33,37,41,45,47,53},new int[]{62,69,75,79,82,85,89,93,99,120},
         new int[]{40,44,48,52,56,60,64,68,72,120},true);

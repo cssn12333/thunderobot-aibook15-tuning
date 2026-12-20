@@ -352,7 +352,7 @@ internal sealed partial class PanelWindow:Form {
             double idle=policy.DC||policy.Host?-1:InactiveSeconds();
             if(valid){
                 thermal.Tick(policy,sensor.Watts,sensor.Busy,sensor.Seconds,idle>=0 && idle<10,
-                    policy.Host && BatteryReading.Read().SupplementingAC);
+                    !policy.DC && (policy.Host || policy.Wide || sensor.Busy>=62) && BatteryReading.Read().SupplementingAC);
                 ReportHardware();
                 energy.Tick(sensor.Seconds,sensor.Watts,sensor.Busy,thermal.Active?thermal.F1:-1,
                     thermal.Active?thermal.F2:-1,policy.Economy,policy.Wide,BatterySample());

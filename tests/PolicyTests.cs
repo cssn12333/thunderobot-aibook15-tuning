@@ -236,10 +236,75 @@ class PolicyTests {
             copy[0]^=1;
             Check(!Device.HostTable(copy),"a partially matching previous host table remains foreign");
         }
-        Check(!Device.HostTable(Device.Factory) && !Device.HostTable(Device.Day) && !Device.HostTable(Device.DC),
+        Check(!Device.HostTable(Device.Factory) && !Device.HostTable(Device.Day) && !Device.HostTable(Device.DayLoad) && !Device.HostTable(Device.DC),
             "factory, daily and battery tables remain outside host control");
     }
+    static Heat DailyAt44(){
+        var h=new Heat(false,false);
+        for(int i=0;i<6;i++)h.Update(74,60,40,42,3520,3470,35,90,2,false,i>=1,i>=2);
+        if(!Budget(h,44,44))throw new Exception("not in sustained daily state");
+        return h;
+    }
+    static void DailyParallel(){
+        bool exact=Device.DayLoad.Length==130 && !Device.Same(Device.Day,Device.DayLoad);
+        for(int j=0;j<130;j++){
+            int expected=j<91 && (j%13==1 || j%13==2)?35:Device.Day[j];
+            exact &= Device.DayLoad[j]==expected;
+        }
+        Check(exact,"daily floor changes only 14 speed bytes and preserves all high rows");
+        var h=new Heat(false,false);
+        for(int i=0;i<20;i++)h.Update(66,55,40,40,2200,2300,38,15,2);
+        Check(!h.DailyAir && Budget(h,33,35),"package-heavy serial work leaves daily fans alone");
+        for(int i=0;i<20;i++)h.Update(66,55,40,40,2200,2300,25,95,2,false,true);
+        Check(!h.DailyAir && h.PL1==33,"parallelism alone does not request airflow");
+        h.Update(66,55,40,40,2200,2300,35,95,11,false,true);
+        Check(!h.DailyAir && h.PL1==33,"delayed sample cannot arm daily lift");
+        for(int i=0;i<5;i++)h.Update(66,55,40,40,3500,3500,35,95,2,false,true,false);
+        Check(h.DailyAir && Budget(h,33,35),"no extra watts without confirmed fan image");
+        h.Update(73,61,40,42,3400,3600,35,95,2,false,true,true);
+        Check(Budget(h,33,35),"one in-band fan sample is insufficient");
+        h.Update(74,62,40,42,3600,3400,35,95,2,false,true,true);
+        Check(Budget(h,44,44),"both in-band edges qualify");
+        for(int i=0;i<600;i++)h.Update(78,68,42,44,3534,3494,44,91,1,false,true,true);
+        Check(Budget(h,44,44) && h.DailyAir,"thermal headroom to hold at 68 C is distinct from entry");
+        h.Update(77,66,41,43,3534,3395,44,91,1,false,true,true);
+        Check(Budget(h,44,44),"one 3395 RPM sample does not chatter");
+        h.Update(77,66,41,43,3534,3395,44,91,1,false,true,true);
+        Check(Budget(h,33,35),"two consecutive low samples withdraw sustained power");
+        h.Update(77,66,41,43,3534,3500,35,91,2,false,true,true);
+        Check(Budget(h,33,35),"withdrawal requires another pair of good samples");
+        h.Update(77,66,41,43,3534,3500,35,91,2,false,true,true);
+        Check(Budget(h,44,44),"power can return after both fans recover");
+        int[,] guards={
+            // CPU, CPUS, WLAS, CHIS, fan1, fan2, watts, AC drain, PL1, PL2
+            {79,69,42,44,3552,3494,46,0,26,28},{78,69,42,44,3558,3500,46,0,26,28},
+            {84,64,40,43,3500,3500,44,0,33,35},{90,64,40,43,3500,3500,44,0,30,32},
+            {70,58,40,47,3500,3500,44,0,30,32},{70,58,40,51,3500,3500,44,0,26,28},
+            {70,58,55,43,3500,3500,44,0,33,35},{70,58,65,43,3500,3500,44,0,24,26},
+            {70,58,40,43,3500,3601,44,0,30,32},{70,58,40,43,3299,3500,44,0,33,35},
+            {70,58,40,43,0,3500,44,0,33,35},{70,58,40,43,3500,3500,-1,0,33,35},
+            {70,58,40,43,3500,3500,44,1,33,35}
+        };
+        for(int i=0;i<guards.GetLength(0);i++){
+            var g=DailyAt44();
+            g.Update(guards[i,0],guards[i,1],guards[i,2],guards[i,3],guards[i,4],guards[i,5],
+                guards[i,6],92,1,false,true,true,guards[i,7]==1);
+            Check(Budget(g,guards[i,8],guards[i,9]),"daily immediate fallback "+i);
+        }
+        var leftover=DailyAt44();
+        leftover.Update(76,62,41,42,3500,3500,31,15,1,true,true,true);
+        for(int i=0;i<4;i++)leftover.Update(76,62,41,42,3500,3500,28,49,1,false,true,true);
+        Check(leftover.DailyAir && leftover.PL1==33,"fan tail alone cannot re-arm a medium workload");
+        for(int i=0;i<6;i++)leftover.Update(76,62,41,42,3500,3500,28,49,1,false,true,true);
+        Check(!leftover.DailyAir && leftover.PL1==33,"medium load cannot hold the cooling tail forever");
+        var tail=DailyAt44();
+        tail.Update(78,67,42,44,3534,3494,31,12,1,true,true,true);
+        Check(Budget(tail,33,46) && tail.DailyAir,"restore serial peak before releasing fan floor");
+        for(int i=0;i<4;i++)tail.Update(64,60,40,42,3534,3494,16,9,2,false,false,true);
+        Check(!tail.DailyAir && Budget(tail,33,46),"quiet fan floor expires during reading");
+    }
     static void Main(){
+        DailyParallel();
         HostRange();
         HostTemperature();
         HostProtections();
@@ -249,7 +314,7 @@ class PolicyTests {
         Check(mobile.PL1==18&&mobile.PL2==28,"battery first");
         var quiet=new Heat(false,false);quiet.Update(91,54,38,39,2600,2820,39,18,2);
         Check(quiet.PL1<=30,"quiet response");
-        foreach(var curve in new[]{Device.Day,Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot,Device.DC}){
+        foreach(var curve in new[]{Device.Day,Device.DayLoad,Device.Desk,Device.DeskLoad,Device.DeskCompute,Device.DeskHot,Device.DC}){
             bool safe=curve.Length==130&&curve[9*13+2]==53&&curve[8*13+6]<=99;
             for(int i=1;i<10;i++){
                 int j=i*13;

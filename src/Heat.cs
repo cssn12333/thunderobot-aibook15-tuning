@@ -18,7 +18,50 @@ internal sealed class Heat {
         if(PL1>a || PL2>b)recovery=0;
         PL1=Math.Min(a,PL1);PL2=Math.Min(b,PL2);
     }
-    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,bool interacting=false){
+    public const int DailyLimit=44;
+    const int AirTail=8;
+    int demandSamples,airSeconds,readySamples,slowSamples;
+    public bool DailyPreparing {get{return airSeconds==AirTail && PL1==33 && PL2==35;}}
+    public bool DailyAir {get{return airSeconds>0;}}
+    // Request airflow only after real, powered samples in addition to Wide's
+    // dwell. A delayed timer or a few fast foreground threads cannot arm it.
+    bool DailyBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,
+                     int step,bool wide,bool airApplied,bool supplemental){
+        bool raised=PL1==DailyLimit;
+        bool safe=step>0 && step<=4 && w>0 && !supplemental && PL1>=33 &&
+            temp<84 && cpuCase<69 && body<47 && wifi<55 &&
+            Math.Min(f1,f2)>=1200 && Math.Max(f1,f2)<=3600;
+        bool start=safe && temp<=81 && cpuCase<=67 && body<=45;
+        demandSamples=start && w>=30 && busy>=62 ? Math.Min(2,demandSamples+1):0;
+        // Cooling after a job may retain the fan floor, but cannot qualify
+        // the next job. Require fresh demand once utilisation has dropped.
+        bool continuing=airSeconds==AirTail && w>=26 && busy>=46;
+        bool demand=wide && safe && (demandSamples==2 || continuing);
+        airSeconds=demand?AirTail:Math.Max(0,airSeconds-step);
+        if(!demand){
+            readySamples=slowSamples=0;
+            if(raised){
+                Cut(33,35);
+                // Restore the usual short window immediately on a clean
+                // handoff to a few threads, even while the case cools.
+                if(safe && busy<46){PL2=46;return true;}
+            }
+            return false;
+        }
+        // Two measured samples on our confirmed table before admitting
+        // 44 W. Tolerate one minor undershoot, not a stall or a hot row.
+        int slower=Math.Min(f1,f2);
+        bool ready=airApplied && slower>=3400;
+        readySamples=ready && start?Math.Min(2,readySamples+1):0;
+        slowSamples=ready?0:Math.Min(2,slowSamples+1);
+        bool keep=raised && airApplied && slower>=3300 && slowSamples<2;
+        if(keep || readySamples==2){
+            PL1=PL2=DailyLimit;
+        }else Cut(33,35);
+        return true;
+    }
+    public void Update(int temp,int cpuCase,int wifi,int body,int fan1,int fan2,double w,double busy,int step,
+                       bool interacting=false,bool wide=false,bool airApplied=false,bool supplemental=false){
         if(Host){
             HostBudget(temp,fan1,fan2,w,busy,step);
             return;
@@ -35,15 +78,21 @@ internal sealed class Heat {
             delay=Math.Max(0,delay-step);
             if(assist>0){
                 assist=Math.Max(0,assist-step);
-                if(!interacting || busy>=54 || steep || temp>=80 || cpuCase>=62 || wifi>=55 ||
+                if(supplemental || !interacting || busy>=54 || steep || temp>=80 || cpuCase>=62 || wifi>=55 ||
                     body>=45 || fan2>=3350 || fan1<1200 || fan2<1200 || w<0 || light>=4)assist=0;
                 if(assist==0){Cut(33,35);delay=18;}
-                else return;
+                else {
+                    airSeconds=Math.Max(0,airSeconds-step);
+                    return;
+                }
             }
         }
         if(temp>=100 || cpuCase>=76 || wifi>=65 || body>=58 || stalled>=6){
+            demandSamples=readySamples=slowSamples=0;
+            airSeconds=Math.Max(0,airSeconds-step);
             Cut(DC?15:24,DC?18:26);return;
         }
+        if(!DC && DailyBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step,wide,airApplied,supplemental))return;
         if(light>=4){Reset();return;}
         if(DC){
             if(temp>=90||cpuCase>=66||body>=49)Cut(15,18);
@@ -53,7 +102,7 @@ internal sealed class Heat {
         if(!Host){
             if(temp>=95||body>=51||cpuCase>=69){Cut(26,28);return;}
             if(temp>=90||fan2>3600||body>=47){Cut(30,32);return;}
-            if(interacting && delay==0 && seconds>=4 && PL1==33 && PL2<=35 && w>=32 && busy>=8 && busy<47 &&
+            if(!supplemental && interacting && delay==0 && seconds>=4 && PL1==33 && PL2<=35 && w>=32 && busy>=8 && busy<47 &&
                temp<=72 && cpuCase<=58 && wifi<53 && body<44 && fan1>=1300 && fan2>=1300 && fan2<3200){
                 PL1=36;PL2=48;assist=8;return;
             }

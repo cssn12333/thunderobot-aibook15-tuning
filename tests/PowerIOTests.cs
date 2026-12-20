@@ -55,8 +55,8 @@ class PowerIOTests {
         Init(Device.Factory);Device.failAt=1;bool rejected=false;
         try{Device.RepairFactoryAC(()=>true);}catch(IOException){rejected=true;}
         Check(rejected && Device.IsSplitResume(),"failed correction is reported and leaves split unchanged");
-        foreach(var prev in new[]{Device.Desk,Device.DeskWarm,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
-            foreach(var next in new[]{Device.Desk,Device.DeskWarm,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
+        foreach(var prev in new[]{Device.Day,Device.DayLoad,Device.Desk,Device.DeskWarm,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
+            foreach(var next in new[]{Device.Day,Device.DayLoad,Device.Desk,Device.DeskWarm,Device.DeskLoad,Device.DeskCompute,Device.DeskHot}){
                 Init(prev);
                 Device.SetTable(next);
                 Check(Device.Same(Device.ReadTable(),next),"exact 130-byte fan readback");
@@ -75,6 +75,13 @@ class PowerIOTests {
             }
         }
         Init(Device.Factory);Device.mem[3,164]=0xE0;Device.mem[3,165]=0x81;
+        Device.SetLimits(33,35);Device.SetLimits(44,44);
+        Check(Match(44,44),"daily sustained pair retains OEM timing bytes");
+        Device.SetLimits(33,46);Check(Match(33,46),"serial burst after daily parallel workload");
+        Device.SetLimits(44,44);Device.SetLimits(26,28);
+        Check(Match(26,28),"daily case protection crosses byte boundary downwards");
+        Device.SetLimits(44,44);Device.SetLimits(18,28);
+        Check(Match(18,28),"battery transition from sustained daily pair");
         Device.SetLimits(70,80);Device.SetLimits(60,60);
         Check(Match(60,60),"first 102 C cut crosses byte boundary with factory timing intact");
         Device.SetLimits(58,58);Device.SetLimits(24,26);
