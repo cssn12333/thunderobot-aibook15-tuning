@@ -1,7 +1,7 @@
 using System;
 
 // The EC handles fan hysteresis autonomously. This slower controller controls heat input.
-// Rise slowly under sustained work; keep room for short tasks when the chassis has cooled.
+// Keep fan preparation independent of the thermal budget that is being recovered.
 internal sealed class Heat {
     public readonly bool Host,DC;
     public int PL1,PL2;
@@ -20,25 +20,38 @@ internal sealed class Heat {
     }
     public const int DailyLimit=44;
     const int AirTail=8;
-    int demandSamples,airSeconds,readySamples,slowSamples;
+    int demandSamples,airSeconds,readySamples,slowSamples,releaseCap;
     public bool DailyPreparing {get{return airSeconds==AirTail && PL1==33 && PL2==35;}}
     public bool DailyAir {get{return airSeconds>0;}}
-    // Request airflow only after real, powered samples in addition to Wide's
-    // dwell. A delayed timer or a few fast foreground threads cannot arm it.
+    // A throttled 24 W job cannot satisfy a fixed 30 W test. Detect
+    // demand relative to the actual cap, even while a hot sensor prevents
+    // any power increase. Only the low seven speed rows are raised.
+    bool DailyDemand(double w,double busy,int step,bool wide,bool supplemental){
+        bool valid=step>0 && step<=4 && w>0 && w<=135 && !supplemental;
+        // The first energy interval after release may still include time
+        // at the old limit. Allow it once for an already active load.
+        int near=Math.Min(30,(releaseCap>0?Math.Min(releaseCap,PL1):PL1)-3);
+        releaseCap=0;
+        demandSamples=valid && busy>=62 && w>=near ? Math.Min(2,demandSamples+1):0;
+        bool continuing=airSeconds==AirTail && busy>=46 && w>=Math.Min(26,near);
+        bool demand=valid && wide && (demandSamples==2 || continuing);
+        airSeconds=demand?AirTail:Math.Max(0,airSeconds-step);
+        return demand;
+    }
     bool DailyBudget(int temp,int cpuCase,int wifi,int body,int f1,int f2,double w,double busy,
-                     int step,bool wide,bool airApplied,bool supplemental){
+                     int step,bool demand,bool airApplied,bool supplemental){
         bool raised=PL1==DailyLimit;
-        bool safe=step>0 && step<=4 && w>0 && !supplemental && PL1>=33 &&
+        bool safe=step>0 && step<=4 && w>0 && w<=135 && !supplemental &&
             temp<84 && cpuCase<69 && body<47 && wifi<55 &&
             Math.Min(f1,f2)>=1200 && Math.Max(f1,f2)<=3600;
         bool start=safe && temp<=81 && cpuCase<=67 && body<=45;
-        demandSamples=start && w>=30 && busy>=62 ? Math.Min(2,demandSamples+1):0;
-        // Cooling after a job may retain the fan floor, but cannot qualify
-        // the next job. Require fresh demand once utilisation has dropped.
-        bool continuing=airSeconds==AirTail && w>=26 && busy>=46;
-        bool demand=wide && safe && (demandSamples==2 || continuing);
-        airSeconds=demand?AirTail:Math.Max(0,airSeconds-step);
-        if(!demand){
+        // Recover the normal pair as soon as the cut has cleared. A fan
+        // already in the 3500 RPM band must not have to slow down first.
+        if(PL1<33 && safe){
+            if(demand)releaseCap=PL1;
+            PL1=33;PL2=busy<46 && start?46:35;
+        }
+        if(!demand || !safe){
             readySamples=slowSamples=0;
             if(raised){
                 Cut(33,35);
@@ -87,13 +100,13 @@ internal sealed class Heat {
                 }
             }
         }
+        bool demand=!DC && DailyDemand(w,busy,step,wide,supplemental);
         if(temp>=100 || cpuCase>=76 || wifi>=65 || body>=58 || stalled>=6){
-            demandSamples=readySamples=slowSamples=0;
-            airSeconds=Math.Max(0,airSeconds-step);
+            readySamples=slowSamples=0;
             Cut(DC?15:24,DC?18:26);return;
         }
-        if(!DC && DailyBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step,wide,airApplied,supplemental))return;
-        if(light>=4){Reset();return;}
+        if(!DC && DailyBudget(temp,cpuCase,wifi,body,fan1,fan2,w,busy,step,demand,airApplied,supplemental))return;
+        if(light>=4 && (DC || PL1>=33)){Reset();return;}
         if(DC){
             if(temp>=90||cpuCase>=66||body>=49)Cut(15,18);
             else if(temp>=82||body>=45)Cut(18,21);
@@ -107,10 +120,6 @@ internal sealed class Heat {
                 PL1=36;PL2=48;assist=8;return;
             }
             if(temp>=84||w>34){Cut(33,35);}
-            if(temp<=82 && fan2<3350 && cpuCase<=63 && body<45 && PL1<33){
-                recovery+=step;
-                if(recovery>=14){PL1=Math.Min(33,PL1+2);PL2=PL1+2;recovery=0;}
-            }else if(temp>82)recovery=0;
             return;
         }
     }

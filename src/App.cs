@@ -365,7 +365,7 @@ internal sealed partial class PanelWindow:Form {
                 if(dirty)Plan.Activate(Install.Id);
                 Install.Log(String.Format("{0}  {1}  {2:F1} W  CPU {3:F0}%  {4}",Mode,policy.Label,sensor.Watts,sensor.Busy,policy.Limit));
             }
-            poll.Interval=policy.DC?(Visible||policy.Index>0||policy.Wide||sensor.Busy>=38||thermal.Temp>78?3000:8000):(policy.Host||thermal.Temp>84||thermal.A>33?1000:2000);
+            poll.Interval=policy.DC?(Visible||policy.Index>0||policy.Wide||sensor.Busy>=38||thermal.Temp>78?3000:8000):(policy.Host||thermal.Temp>84||thermal.A>33||(thermal.Active&&policy.Wide)?1000:2000);
             RefreshView();failures=0;ArmInputWatch();
         }catch(Exception e){
             inputWatch.Stop();Install.Log(e.Message);poll.Interval=5000;

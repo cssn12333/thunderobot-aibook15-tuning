@@ -303,7 +303,71 @@ class PolicyTests {
         for(int i=0;i<4;i++)tail.Update(64,60,40,42,3534,3494,16,9,2,false,false,true);
         Check(!tail.DailyAir && Budget(tail,33,46),"quiet fan floor expires during reading");
     }
+    static Heat HotDay(){
+        var h=new Heat(false,false);
+        h.Update(95,80,44,53,5246,5337,0,0,0);
+        return h;
+    }
+    static void DailyRecovery(){
+        // Recorded switch conditions and elapsed energy-segment means;
+        // the intervening cooldown samples are synthetic.
+        var h=HotDay();
+        Check(Budget(h,24,26) && !h.DailyAir,"hot daily handoff still applies the immediate cut");
+        h.Update(88,77,44,52,4990,5100,23.2,63,2,false,false,false);
+        h.Update(76,73,43,50,4500,4600,24.08,75.41,2,false,true,false);
+        Check(Budget(h,24,26) && h.DailyAir,"a 24 W cap cannot block the sustained fan floor");
+        for(int i=0;i<90;i++)h.Update(66,61,42,47,3500,3500,24.08,75.41,1,false,true,true);
+        Check(h.DailyAir && Budget(h,24,26),"hot case keeps cooling but never grants early power");
+        h.Update(56,55,42,44,3500,3500,24.08,75.41,1,false,true,true);
+        Check(h.DailyPreparing && Budget(h,33,35),"first cool sample restores base even above 3350 RPM");
+        h.Update(58,55,42,44,3500,3500,33,75.41,1,false,true,true);
+        Check(Budget(h,44,44),"second cool sample restores 44 W with proven airflow");
+        foreach(int cut in new[]{24,26,30}){
+            var g=DailyAt44();
+            g.Update(78,cut==24?76:cut==26?69:65,42,cut==30?47:44,3500,3500,44,90,1,false,true,true);
+            Check(Budget(g,cut,cut+2),"thermal tier retained "+cut);
+            g.Update(81,67,42,45,3400,3600,cut,90,1,false,true,true);
+            Check(Budget(g,33,35),"first qualifying read leaves "+cut+" W");
+            g.Update(81,67,42,45,3400,3600,33,90,1,false,true,true);
+            Check(Budget(g,44,44),"second qualifying read leaves "+cut+" W");
+        }
+        var warm=DailyAt44();
+        for(int i=0;i<50;i++){
+            warm.Update(78,69,42,44,3500,3500,33,80,1,false,true,true);
+            warm.Update(78,67,42,44,3500,3500,26,80,1,false,true,true);
+            if(!Budget(warm,33,35))throw new Exception("one cool sample cannot re-arm under fluctuating temperatures");
+        }
+        Check(warm.DailyAir && warm.DailyPreparing,"no repeated 44 W peaks on alternating hot and cool readings");
+        int[,] fail={{84,67,41,44,3500,3500},{78,69,41,44,3500,3500},{78,67,55,44,3500,3500},
+                    {78,67,41,47,3500,3500},{78,67,41,44,0,3500},{78,67,41,44,3500,3601}};
+        for(int j=0;j<fail.GetLength(0);j++){
+            var f=HotDay();
+            for(int i=0;i<16;i++)f.Update(fail[j,0],fail[j,1],fail[j,2],fail[j,3],fail[j,4],fail[j,5],
+                24,85,1,false,true,true);
+            Check(Budget(f,24,26),"unresolved thermal or airflow issue "+j);
+        }
+        var dry=HotDay();
+        for(int i=0;i<10;i++)dry.Update(60,54,40,42,3500,3500,24,75,1,false,true,true,true);
+        Check(Budget(dry,24,26) && !dry.DailyAir,"no recovery during AC battery drain");
+        for(int i=0;i<10;i++)dry.Update(60,54,40,42,3500,3500,-1,75,1,false,true,true);
+        Check(Budget(dry,24,26) && !dry.DailyAir,"missing meter cannot authorize a power increase");
+        dry.Update(60,54,40,42,3500,3500,24,75,12,false,true,true);
+        Check(Budget(dry,24,26) && !dry.DailyAir,"long pause is not evidence of cooling");
+        var single=HotDay();
+        single.Update(70,56,42,43,2600,2757,18,13,1,true,false,false);
+        Check(Budget(single,33,46) && !single.DailyAir,"first safe serial read returns normal short peak");
+        var late=HotDay();
+        for(int i=0;i<8;i++)late.Update(70,60,42,45,2616,2757,late.PL1,77,1,false,true,true);
+        Check(Budget(late,33,35) && late.DailyPreparing,"a lagging fan holds 33 W while the floor catches up");
+        late.Update(72,63,42,45,3500,3500,33,75,1,false,true,true);
+        late.Update(72,63,42,45,3500,3395,33,75,1,false,true,true);
+        late.Update(72,63,42,45,3500,3500,33,75,1,false,true,true);
+        Check(Budget(late,33,35),"interrupted good fan samples cannot stack");
+        late.Update(72,63,42,45,3500,3500,33,75,1,false,true,true);
+        Check(Budget(late,44,44),"fast lift after two new confirmed reads");
+    }
     static void Main(){
+        DailyRecovery();
         DailyParallel();
         HostRange();
         HostTemperature();

@@ -70,6 +70,58 @@ class TransitionTests {
         t.Tick(p,w,busy,seconds,false,drain);
         p.UpdateLive(t.Active,t.Temp,w,busy,seconds,50);
     }
+    static void DailyHotHandoff(){
+        Battery(false);
+        var t=new Thermal();
+        var p=new Policy(false,false);
+        Device.temp=95;Device.cpus=80;Device.body=53;Device.wifi=44;Device.fan=5300;
+        t.Start(new Policy(true,false));
+        t.Start(p);
+        int orig=Device.tableWrites;
+        Check(t.Active && Device.Is(Device.Day,24,26) && t.LimitNote.Contains("降温"),
+            "hot compute to daily handoff announces the temporary cut");
+        DailySample(t,p,23.2,63,2);
+        DailySample(t,p,24.08,75.41,2);
+        Check(p.Wide && Device.Is(Device.DayLoad,24,26) && Device.tableWrites==orig+1,
+            "pre-cool at the reduced limit before restoring power");
+        Device.temp=66;Device.cpus=61;Device.body=47;Device.wifi=42;Device.fan=3500;
+        for(int i=0;i<90;i++)DailySample(t,p,24.08,75.41,1);
+        Check(Device.Is(Device.DayLoad,24,26) && Device.tableWrites==orig+1,
+            "case still warm, retain cooling without repeated writes");
+        Device.temp=56;Device.cpus=55;Device.body=44;
+        DailySample(t,p,24.08,75.41,1);
+        Check(Device.Is(Device.DayLoad,33,35) && t.LimitNote.Contains("预散热"),
+            "first cool read restores the daily base at full fan target");
+        DailySample(t,p,24.08,75.41,1);
+        Check(Device.Is(Device.DayLoad,44,44) && p.Wide && Device.tableWrites==orig+1,
+            "second cool read recovers even with one lagging power interval");
+        DailySample(t,p,24.08,75.41,1);
+        Check(Device.Is(Device.DayLoad,33,35),"old power readings cannot sustain the lift indefinitely");
+        Device.cpus=76;
+        DailySample(t,p,33,80,1);
+        Check(Device.Is(Device.DayLoad,24,26),"new hot event cuts immediately after recovery");
+        Device.cpus=58;
+        DailySample(t,p,24,80,1,true);
+        Check(Device.Is(Device.DayLoad,24,26),"battery assistance blocks the early release");
+        t.CheckAfterTransition();
+        DailySample(t,p,24,80,1);
+        Check(Device.Is(Device.DayLoad,24,26),"mains transition cannot release the cut");
+        Battery(true);
+        t.Start(new Policy(false,true));
+        Check(Device.Is(Device.DC,18,28),"unplug during recovery stays on battery limits");
+        Battery(false);t.Stop();
+        Device.SetTable(Device.Factory);Device.SetLimits(45,60);
+        t=new Thermal();p=new Policy(false,false);Device.cpus=76;
+        t.Start(p);
+        Check(Device.Is(Device.Day,24,26),"hot daily startup");
+        Device.cpus=58;
+        Device.SetTable(Device.Other);Device.SetLimits(22,24);
+        DailySample(t,p,23,80,1);
+        Check(!t.Active && Device.Is(Device.Other,22,24),"external control prevents even the 33 W release");
+        Device.temp=64;Device.cpus=Device.wifi=Device.body=37;Device.fan=2000;
+        Device.SetLimits(45,60);Device.SetTable(Device.Factory);
+        Device.tableWrites=0;
+    }
     static void DailyTransitions(){
         Battery(false);
         var p=new Policy(false,false);
@@ -137,6 +189,7 @@ class TransitionTests {
         Device.tableWrites=0;
     }
     static void Main(){
+        DailyHotHandoff();
         DailyTransitions();
         var ac=new Policy(false,false);var dc=new Policy(true,true);var host=new Policy(true,false);
         var reset=new Thermal();

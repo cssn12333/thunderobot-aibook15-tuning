@@ -296,10 +296,12 @@ internal sealed class Thermal {
                 bool wide=p.NextWide(busy,dt);
                 bool day=!dc && !p.Host;
                 curve.Update(Temp,Case,Wifi,Body,F1,F2,watts,busy,step,interacting,
-                    day && wide && transition==null,day && applied==Device.DayLoad,supplemental);
+                    day && wide && transition==null,day && applied==Device.DayLoad,
+                    supplemental || (day && transition!=null));
                 // Verify the entire 130-byte image once on the rising edge,
                 // including rows outside the normal rotating ownership check.
-                if(day && Target1==Heat.DailyLimit && A!=Target1 && !ConfirmOwner() && !ConfirmOwner()){
+                bool dailyRise=day && Target1>A && (A<33 || Target1==Heat.DailyLimit);
+                if(dailyRise && !ConfirmOwner() && !ConfirmOwner()){
                     Stop();Reason="日用升功耗前检测到外部控制";disabled=true;return;
                 }
                 if(lastChange>=10 || Target1!=A || Target2(wide)!=B){
@@ -357,6 +359,8 @@ internal sealed class Thermal {
     }
     public string LimitNote {
         get{
+            if(Active && !dc && curve!=null && !curve.Host && A<33)
+                return "日用降温    /    条件达标后自动恢复";
             if(Active && applied==Device.DayLoad){
                 if(A==Heat.DailyLimit)return "日用持续多核    /    44 W    /    双扇约 3500 转";
                 if(curve.DailyPreparing)return "日用多核预散热    /    等待转速和温度达标";
